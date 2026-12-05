@@ -1,0 +1,28 @@
+name: Не работает / ошибка
+description: Discord или YouTube не открываются, программа падает или ведёт себя странно
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо, что пишешь! Сначала попробуй **«Подобрать и включить»** с выключенным VPN — это решает большинство проблем.
+  - type: textarea
+    id: what
+    attributes:
+      label: Что случилось
+      description: Что делал и что пошло не так
+    validations:
+      required: true
+  - type: input
+    id: isp
+    attributes:
+      label: Провайдер и город
+      placeholder: например, МГТС, Москва
+  - type: textarea
+    id: report
+    attributes:
+      label: Отчёт из программы
+      description: Настройки → «Скопировать отчёт» → вставь сюда (Ctrl+V). Имя пользователя из него уже вырезано.
+      render: text
+    validations:
+      required: true

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Вопросы по самим стратегиям zapret
+    url: https://github.com/Flowseal/zapret-discord-youtube/issues
+    about: Если не работает ни одна стратегия — возможно, вопрос к движку zapret-discord-youtube

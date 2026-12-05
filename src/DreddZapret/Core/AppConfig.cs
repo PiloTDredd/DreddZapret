@@ -1,0 +1,60 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+
+namespace DreddZapret.Core;
+
+/// <summary>Последний результат проверки стратегии — показывается в списке стратегий.</summary>
+public sealed class StrategyScore
+{
+    public int Ok { get; set; }
+    public int Total { get; set; }
+    public double AvgMs { get; set; }
+    public DateTime At { get; set; }
+    public bool StartFailed { get; set; }
+}
+
+public sealed class AppConfig
+{
+    public string? Strategy { get; set; }
+    public bool StartBypassOnLaunch { get; set; }
+    public bool CheckUpdatesOnLaunch { get; set; } = true;
+    public bool FirstRunDone { get; set; }
+
+    /// <summary>Сторож: периодически проверять Discord/YouTube и уведомлять, если отвалились.</summary>
+    public bool WatchdogEnabled { get; set; } = true;
+    public int WatchdogMinutes { get; set; } = 10;
+
+    public Dictionary<string, StrategyScore> Scores { get; set; } = new();
+
+    private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+
+    public static AppConfig Load()
+    {
+        try
+        {
+            // до переименования программа называлась ZapretDredd — подхватываем старые настройки
+            var legacy = Path.Combine(Paths.AppDir, "zapretdredd.json");
+            if (!File.Exists(Paths.ConfigFile) && File.Exists(legacy))
+                File.Move(legacy, Paths.ConfigFile);
+
+            if (File.Exists(Paths.ConfigFile))
+                return JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(Paths.ConfigFile)) ?? new();
+        }
+        catch { /* битый конфиг — начинаем с нуля */ }
+        return new();
+    }
+
+    public void Save()
+    {
+        try { File.WriteAllText(Paths.ConfigFile, JsonSerializer.Serialize(this, Json)); }
+        catch (Exception) { /* не критично */ }
+    }
+
+    public void Remember(TestResult r)
+    {
+        Scores[r.Strategy] = new StrategyScore
+            { Ok = r.Ok, Total = r.Total, AvgMs = r.AvgMs, At = DateTime.Now, StartFailed = r.StartFailed };
+    }
+}

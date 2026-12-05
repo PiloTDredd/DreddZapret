@@ -1,0 +1,381 @@
+<Window x:Class="DreddZapret.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="DreddZapret" Icon="Assets/app.ico" Width="460" Height="860" MinWidth="420" MinHeight="600"
+        Background="{StaticResource Bg}" WindowStartupLocation="CenterScreen"
+        FontFamily="Segoe UI Variable Text, Segoe UI"
+        ToolTipService.InitialShowDelay="500" ToolTipService.ShowDuration="20000">
+  <Grid>
+  <Grid Margin="18">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
+
+    <!-- Шапка -->
+    <Grid Margin="2,0,2,14">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <StackPanel VerticalAlignment="Center">
+        <TextBlock FontSize="20" FontWeight="SemiBold" Text="DreddZapret"/>
+        <TextBlock x:Name="VersionText" Style="{StaticResource Label}" Margin="0,2,0,0" Text=""/>
+      </StackPanel>
+      <Button x:Name="CoffeeBtn" Grid.Column="1" Style="{StaticResource CoffeeButton}" VerticalAlignment="Center"
+              Click="Donate_Click" ToolTip="Поддержать автора — программа бесплатная">
+        <StackPanel Orientation="Horizontal">
+          <ContentControl Template="{StaticResource CoffeeIcon}" Width="16" Height="16" Margin="0,0,7,0"/>
+          <TextBlock Text="На кофе" Foreground="White" FontWeight="SemiBold" FontSize="13"/>
+        </StackPanel>
+      </Button>
+    </Grid>
+
+    <ScrollViewer x:Name="MainScroll" Grid.Row="1" VerticalScrollBarVisibility="Hidden">
+      <StackPanel>
+
+        <!-- Баннер обновления самой программы -->
+        <Border x:Name="AppUpdateBanner" Style="{StaticResource CardBorder}" Background="#1E2A44" Visibility="Collapsed">
+          <DockPanel>
+            <Button x:Name="AppUpdateNowBtn" DockPanel.Dock="Right" Style="{StaticResource AccentButton}"
+                    Content="Обновить" Click="AppUpdateNow_Click"/>
+            <TextBlock x:Name="AppUpdateBannerText" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0"/>
+          </DockPanel>
+        </Border>
+
+        <!-- Баннер обновления -->
+        <Border x:Name="UpdateBanner" Style="{StaticResource CardBorder}" Background="#2A2140" Visibility="Collapsed">
+          <DockPanel>
+            <Button x:Name="UpdateNowBtn" DockPanel.Dock="Right" Style="{StaticResource AccentButton}"
+                    Content="Обновить" Click="UpdateNow_Click"/>
+            <TextBlock x:Name="UpdateBannerText" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0"/>
+          </DockPanel>
+        </Border>
+
+        <!-- Диагностика: найденные проблемы -->
+        <Border x:Name="DiagCard" Style="{StaticResource CardBorder}" Background="#271C22" BorderBrush="#4D2A34"
+                BorderThickness="1" Visibility="Collapsed">
+          <StackPanel>
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Style="{StaticResource LinkButton}" Content="Скрыть"
+                      Foreground="{StaticResource Muted}" Click="DiagHide_Click"/>
+              <Button DockPanel.Dock="Right" Style="{StaticResource LinkButton}" Content="Перепроверить"
+                      Margin="0,0,6,0" Click="DiagRecheck_Click"/>
+              <TextBlock x:Name="DiagTitle" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center" Text="Найдены проблемы"/>
+            </DockPanel>
+            <ItemsControl x:Name="DiagList" Margin="0,8,0,0">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Grid Margin="0,8,0,0">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Ellipse Width="8" Height="8" Fill="{Binding LevelBrush}" VerticalAlignment="Top" Margin="0,6,10,0"/>
+                    <StackPanel Grid.Column="1">
+                      <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="13" TextWrapping="Wrap"/>
+                      <TextBlock Text="{Binding Hint}" Foreground="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                    </StackPanel>
+                    <Button Grid.Column="2" Content="{Binding FixLabel}" Visibility="{Binding FixVisibility}" Tag="{Binding}"
+                            Margin="10,0,0,0" Padding="12,6" VerticalAlignment="Top" Click="DiagFix_Click"
+                            Style="{StaticResource AccentButton}"/>
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Border>
+
+        <!-- Большая кнопка + связь -->
+        <Border Style="{StaticResource CardBorder}" Padding="20,26,20,20">
+          <StackPanel HorizontalAlignment="Center">
+            <Grid HorizontalAlignment="Center">
+            <Ellipse x:Name="PowerPulse" Width="150" Height="150" Fill="{StaticResource Ok}" Opacity="0"
+                     RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False">
+              <Ellipse.RenderTransform><ScaleTransform x:Name="PulseScale"/></Ellipse.RenderTransform>
+            </Ellipse>
+            <Button x:Name="PowerBtn" Width="150" Height="150" Click="Power_Click" Cursor="Hand"
+                    ToolTip="Включить / выключить обход блокировок">
+              <Button.Template>
+                <ControlTemplate TargetType="Button">
+                  <Grid>
+                    <Ellipse x:Name="glow" Fill="{TemplateBinding Background}" Opacity="0.18" Margin="-10"/>
+                    <Ellipse Fill="{TemplateBinding Background}"/>
+                    <Path Data="M 30,4 L 30,30 M 16,15 A 22,22 0 1 0 44,15" Stroke="White" StrokeThickness="6"
+                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="60" Height="60"
+                          HorizontalAlignment="Center" VerticalAlignment="Center" Stretch="None"/>
+                  </Grid>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                      <Setter TargetName="glow" Property="Opacity" Value="0.32"/>
+                    </Trigger>
+                    <Trigger Property="IsEnabled" Value="False">
+                      <Setter Property="Opacity" Value="0.5"/>
+                    </Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Button.Template>
+            </Button>
+            </Grid>
+            <TextBlock x:Name="StateText" Margin="0,18,0,0" FontSize="18" FontWeight="SemiBold"
+                       HorizontalAlignment="Center" Text="Выключено"/>
+            <TextBlock x:Name="StateSubText" Style="{StaticResource Label}" Margin="0,4,0,0"
+                       HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Text=""/>
+            <ProgressBar x:Name="Progress" Height="4" Margin="0,12,0,0" Width="260" Visibility="Collapsed"
+                         Foreground="{StaticResource Accent}" Background="{StaticResource Off}" BorderThickness="0"/>
+
+            <!-- Индикатор связи -->
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,16,0,0">
+              <Border Style="{StaticResource Chip}" ToolTip="discord.com, gateway.discord.gg, cdn.discordapp.com">
+                <StackPanel Orientation="Horizontal">
+                  <Ellipse x:Name="DiscordDot" Width="8" Height="8" Fill="{StaticResource Off}" VerticalAlignment="Center"/>
+                  <TextBlock Text="Discord" Margin="7,0,0,0" FontSize="12.5"/>
+                </StackPanel>
+              </Border>
+              <Border Style="{StaticResource Chip}" ToolTip="youtube.com, i.ytimg.com, googlevideo.com (видео)">
+                <StackPanel Orientation="Horizontal">
+                  <Ellipse x:Name="YouTubeDot" Width="8" Height="8" Fill="{StaticResource Off}" VerticalAlignment="Center"/>
+                  <TextBlock Text="YouTube" Margin="7,0,0,0" FontSize="12.5"/>
+                </StackPanel>
+              </Border>
+              <Button x:Name="CheckConnBtn" Style="{StaticResource LinkButton}" Content="↻ Обновить" Margin="4,0,0,0"
+                      Click="CheckConn_Click" ToolTip="Перемерить прямо сейчас: открываются ли Discord и YouTube и какой пинг. Обновит и значок у стратегии."/>
+            </StackPanel>
+            <TextBlock x:Name="ConnText" Style="{StaticResource Label}" Margin="0,6,0,0" FontSize="11"
+                       HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="340"
+                       Text="связь ещё не проверялась"/>
+          </StackPanel>
+        </Border>
+
+        <!-- Стратегия -->
+        <Border Style="{StaticResource CardBorder}">
+          <StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+              <TextBlock Style="{StaticResource Label}" Margin="0" Text="СТРАТЕГИЯ"/>
+              <Label Style="{StaticResource Help}"
+                     ToolTip="Стратегия — набор приёмов, которыми обходится блокировка. Разным провайдерам подходят разные.&#x0a;&#x0a;Не знаешь какую выбрать — жми «Автоподбор». Рядом с проверенными стратегиями видно результат: сколько сайтов открылось и как быстро."/>
+            </StackPanel>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <ComboBox x:Name="StrategyBox" SelectionChanged="Strategy_Changed">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate>
+                    <DockPanel LastChildFill="True">
+                      <TextBlock DockPanel.Dock="Right" Text="{Binding Badge}" Foreground="{Binding BadgeBrush}"
+                                 FontSize="11.5" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                      <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+              <Button x:Name="AutoPickBtn" Grid.Column="1" Margin="8,0,0,0" Style="{StaticResource AccentButton}"
+                      Content="⚡ Автоподбор" Click="AutoPick_Click"
+                      ToolTip="Перебрать все стратегии по очереди и выбрать ту, с которой лучше всего открываются Discord и YouTube. Занимает 2–4 минуты."/>
+            </Grid>
+            <CheckBox x:Name="ServiceSwitch" Style="{StaticResource Switch}" Margin="0,14,0,0" Click="Service_Click"
+                      ToolTip="Обход будет работать сразу после включения компьютера — даже если эта программа закрыта.&#x0a;Технически: ставится служба Windows «zapret».">
+              <StackPanel>
+                <TextBlock Text="Запускать вместе с Windows"/>
+                <TextBlock Style="{StaticResource Label}" Margin="0,2,0,0"
+                           Text="Работает даже без этого окна"/>
+              </StackPanel>
+            </CheckBox>
+            <CheckBox x:Name="LaunchSwitch" Style="{StaticResource Switch}" Margin="0,12,0,0" Click="Launch_Click"
+                      ToolTip="Открыл DreddZapret — обход включился сам.&#x0a;Если включено «Запускать вместе с Windows», это не нужно.">
+              <TextBlock Text="Включать обход при запуске программы"/>
+            </CheckBox>
+            <CheckBox x:Name="WatchSwitch" Style="{StaticResource Switch}" Margin="0,12,0,0" Click="Watch_Click"
+                      ToolTip="Раз в 10 минут тихо проверяю Discord и YouTube. Если перестали открываться (провайдер поменял блокировку) — пришлю уведомление и предложу подобрать стратегию заново.">
+              <TextBlock Text="Следить за связью"/>
+            </CheckBox>
+          </StackPanel>
+        </Border>
+
+        <!-- Мои сайты — спрятано в 1.0 (фокус на Discord и YouTube). Вернуть: убрать Visibility. -->
+        <Border x:Name="SitesCard" Style="{StaticResource CardBorder}" Visibility="Collapsed">
+          <StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+              <TextBlock Style="{StaticResource Label}" Margin="0" Text="МОИ САЙТЫ"/>
+              <Label Style="{StaticResource Help}"
+                     ToolTip="Не открывается какой-то сайт? Впиши его адрес и нажми «Проверить».&#x0a;Если он заблокирован — «Добавить», и обход начнёт работать и для него.&#x0a;&#x0a;Discord, YouTube и многие другие уже в обходе — их добавлять не нужно."/>
+            </StackPanel>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <TextBox x:Name="SiteInput" Style="{StaticResource Input}" Tag="например, rutracker.org"
+                       KeyDown="SiteInput_KeyDown"/>
+              <Button x:Name="SiteCheckBtn" Grid.Column="1" Margin="8,0,0,0" Content="Проверить" Click="SiteCheck_Click"
+                      ToolTip="Проверить, открывается ли сайт прямо сейчас"/>
+              <Button x:Name="SiteAddBtn" Grid.Column="2" Margin="8,0,0,0" Content="Добавить" Click="SiteAdd_Click"
+                      Style="{StaticResource AccentButton}" ToolTip="Добавить сайт в обход (поддомены тоже)"/>
+            </Grid>
+            <TextBlock x:Name="SiteResult" Margin="2,8,0,0" FontSize="12.5" TextWrapping="Wrap" Visibility="Collapsed"/>
+            <ItemsControl x:Name="SiteList" Margin="0,10,0,0">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Style="{StaticResource Chip}" Margin="0,0,6,6" Padding="10,4,4,4">
+                    <StackPanel Orientation="Horizontal">
+                      <TextBlock Text="{Binding}" FontSize="12.5" VerticalAlignment="Center"/>
+                      <Button Style="{StaticResource LinkButton}" Content="✕" Foreground="{StaticResource Muted}"
+                              Tag="{Binding}" Click="SiteRemove_Click" Margin="4,0,0,0" ToolTip="Убрать из обхода"/>
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock x:Name="SiteEmpty" Style="{StaticResource Label}" Margin="2,2,0,0" FontSize="11.5" TextWrapping="Wrap"
+                       Text="Пока пусто. Discord и YouTube уже в обходе — сюда добавляй другие сайты, если они не открываются."/>
+          </StackPanel>
+        </Border>
+
+        <!-- Настройки -->
+        <Border Style="{StaticResource CardBorder}">
+          <StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+              <TextBlock Style="{StaticResource Label}" Margin="0" Text="НАСТРОЙКИ"/>
+              <Label Style="{StaticResource Help}"
+                     ToolTip="Обычно трогать не нужно. После изменения обход перезапустится сам."/>
+            </StackPanel>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="130"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <Grid.RowDefinitions>
+                <RowDefinition/><RowDefinition/><RowDefinition/>
+              </Grid.RowDefinitions>
+
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="Игры"/>
+                <Label Style="{StaticResource Help}"
+                       ToolTip="Обход для онлайн-игр (порты 1024–65535).&#x0a;Включай, если игра не подключается к серверу. Без нужды не трогай — может мешать другим программам."/>
+              </StackPanel>
+              <ComboBox x:Name="GameBox" Grid.Column="1" SelectionChanged="Setting_Changed"/>
+
+              <StackPanel Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,8,0,0">
+                <TextBlock Text="YouTube WS"/>
+                <Label Style="{StaticResource Help}"
+                       ToolTip="Дополнительный приём для видео YouTube.&#x0a;Если сайт открывается, а видео не грузится или тормозит — попробуй другой режим. По умолчанию: ws-disorder."/>
+              </StackPanel>
+              <ComboBox x:Name="YtBox" Grid.Row="1" Grid.Column="1" Margin="0,8,0,0" SelectionChanged="Setting_Changed"/>
+
+              <StackPanel Grid.Row="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,8,0,0">
+                <TextBlock Text="IPSet"/>
+                <Label Style="{StaticResource Help}"
+                       ToolTip="Для каких IP-адресов работает обход (помимо списка сайтов):&#x0a;• по списку — адреса Discord, Cloudflare и др. (рекомендуется)&#x0a;• выкл — только по списку сайтов&#x0a;• все IP — для всего подряд, может ломать другие сайты"/>
+              </StackPanel>
+              <ComboBox x:Name="IpsetBox" Grid.Row="2" Grid.Column="1" Margin="0,8,0,0" SelectionChanged="Setting_Changed"/>
+            </Grid>
+          </StackPanel>
+        </Border>
+
+        <!-- Обслуживание -->
+        <Border Style="{StaticResource CardBorder}">
+          <StackPanel>
+            <TextBlock Style="{StaticResource Label}" Text="ОБСЛУЖИВАНИЕ"/>
+            <WrapPanel>
+              <Button x:Name="ReportBtn" Content="Скопировать отчёт" Margin="0,0,8,8" Click="CopyReport_Click"
+                      Style="{StaticResource AccentButton}"
+                      ToolTip="Собрать всё о твоей системе и настройках в буфер обмена — просто вставь в чат поддержки.&#x0a;Имя пользователя из путей вырезается."/>
+              <Button x:Name="DiagBtn" Content="Диагностика" Margin="0,0,8,8" Click="DiagRecheck_Click"
+                      ToolTip="Поискать, что может мешать обходу: VPN, другие обходы (GoodbyeDPI), старые копии zapret, Adguard, Killer и т.п."/>
+              <Button x:Name="CheckUpdBtn" Content="Проверить обновления" Margin="0,0,8,8" Click="CheckUpdates_Click"
+                      ToolTip="Проверить, не вышли ли новые версии DreddZapret и движка zapret. Обновление — в один клик, настройки и списки сохранятся."/>
+              <Button x:Name="IpsetUpdBtn" Content="Обновить списки IP" Margin="0,0,8,8" Click="UpdateIpset_Click"
+                      ToolTip="Скачать свежий список IP-адресов (Discord, Cloudflare и др.). Помогает, если что-то перестало открываться."/>
+              <Button x:Name="ListsBtn" Content="Папка списков" Margin="0,0,8,8" Click="OpenLists_Click"
+                      ToolTip="Папка со списками сайтов.&#x0a;Свои сайты для обхода — в list-general-user.txt (по одному на строку).&#x0a;Сайты-исключения — в list-exclude-user.txt."/>
+              <Button x:Name="FromFileBtn" Content="Из архива…" Margin="0,0,8,8" Click="InstallFromFile_Click"
+                      ToolTip="Установить zapret из скачанного вручную .zip или папки — если GitHub не открывается."/>
+              <Button x:Name="DiscordCacheBtn" Content="Очистить кэш Discord" Margin="0,0,8,8" Click="DiscordCache_Click"
+                      ToolTip="Закрыть Discord и удалить его кэш. Помогает, если Discord висит на «Checking for updates…» или бесконечной загрузке."/>
+              <Button x:Name="RemoveBtn" Content="Удалить службы" Margin="0,0,8,8" Click="Remove_Click"
+                      ToolTip="Полностью остановить обход и удалить службы zapret и WinDivert. Пригодится перед удалением программы или при конфликте с другим обходом."/>
+            </WrapPanel>
+          </StackPanel>
+        </Border>
+
+        <!-- Лог -->
+        <Border Style="{StaticResource CardBorder}" Padding="12">
+          <TextBox x:Name="LogBox" Height="120" RequestBringIntoView="LogBox_RequestBringIntoView" IsReadOnly="True" TextWrapping="Wrap"
+                   VerticalScrollBarVisibility="Auto" Background="Transparent" BorderThickness="0"
+                   Foreground="{StaticResource Muted}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5"
+                   ToolTip="Журнал работы — пригодится, если что-то пошло не так"/>
+        </Border>
+
+        <!-- О программе / поддержка -->
+        <Border x:Name="AboutCard" Style="{StaticResource CardBorder}">
+          <StackPanel>
+            <TextBlock Style="{StaticResource Label}" Text="О ПРОГРАММЕ"/>
+            <TextBlock TextWrapping="Wrap" FontSize="13">
+              Автор GUI — <Run Foreground="{StaticResource Accent}" FontWeight="SemiBold" Text="PiloTDredd"/>.
+              Движок — <Hyperlink NavigateUri="https://github.com/Flowseal/zapret-discord-youtube"
+                       RequestNavigate="Link_Navigate" Foreground="{StaticResource Accent}">Flowseal/zapret-discord-youtube</Hyperlink>.
+            </TextBlock>
+            <WrapPanel Margin="0,14,0,0">
+              <Button x:Name="DonateBtn" Style="{StaticResource CoffeeButton}" Margin="0,0,8,0" Click="Donate_Click">
+                <StackPanel Orientation="Horizontal">
+                  <ContentControl Template="{StaticResource CoffeeIcon}" Width="16" Height="16" Margin="0,0,7,0"/>
+                  <TextBlock Text="Поддержать" Foreground="White" FontWeight="SemiBold" FontSize="13"/>
+                </StackPanel>
+              </Button>
+              <Button x:Name="GitHubBtn" Content="GitHub" Click="GitHub_Click"/>
+            </WrapPanel>
+            <TextBlock Style="{StaticResource Label}" Margin="0,10,0,0" FontSize="11" TextWrapping="Wrap">
+              Программа бесплатная. Если она тебе помогла — можно закинуть на развитие <Run Text="♥" Foreground="#FF4F7B" FontSize="12"/>
+            </TextBlock>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+  </Grid>
+
+  <!-- ===== Мастер первого запуска ===== -->
+  <Grid x:Name="WizardOverlay" Background="#F2111318" Visibility="Collapsed" Panel.ZIndex="10">
+    <Border Background="{StaticResource Card}" CornerRadius="16" Padding="26,28" Margin="22"
+            VerticalAlignment="Center" BorderBrush="{StaticResource Line}" BorderThickness="1">
+      <StackPanel>
+        <Image Source="Assets/app.png" Width="80" Height="80" HorizontalAlignment="Center"
+               RenderOptions.BitmapScalingMode="HighQuality"/>
+        <TextBlock Margin="0,18,0,0" FontSize="21" FontWeight="SemiBold" HorizontalAlignment="Center"
+                   Text="Настроим за пару минут"/>
+        <TextBlock Margin="0,10,0,0" Foreground="{StaticResource Muted}" TextWrapping="Wrap" TextAlignment="Center"
+                   LineHeight="20" FontSize="13"
+                   Text="Я по очереди проверю все варианты обхода и оставлю тот, с которым у тебя лучше всего работают Discord и YouTube."/>
+
+        <StackPanel Margin="4,20,4,0">
+          <TextBlock FontSize="13" Margin="0,0,0,8"><Run Foreground="{StaticResource Accent}" FontWeight="Bold" Text="1"/>   Подбираю лучшую стратегию (2–4 мин)</TextBlock>
+          <TextBlock FontSize="13" Margin="0,0,0,8"><Run Foreground="{StaticResource Accent}" FontWeight="Bold" Text="2"/>   Включаю обход</TextBlock>
+          <TextBlock FontSize="13"><Run Foreground="{StaticResource Accent}" FontWeight="Bold" Text="3"/>   Слежу, чтобы не отваливалось</TextBlock>
+        </StackPanel>
+
+        <TextBlock Margin="0,14,0,0" Style="{StaticResource Label}" TextWrapping="Wrap" TextAlignment="Center"
+                   Text="Пока идёт проверка, интернет может на секунду «моргать» — это нормально."/>
+
+        <CheckBox x:Name="WizServiceSwitch" Style="{StaticResource Switch}" Margin="4,16,4,0" IsChecked="True">
+          <StackPanel>
+            <TextBlock Text="Запускать вместе с Windows"/>
+            <TextBlock Style="{StaticResource Label}" Margin="0,2,0,0" Text="Чтобы не включать каждый раз руками"/>
+          </StackPanel>
+        </CheckBox>
+
+        <Button Margin="0,22,0,0" Style="{StaticResource AccentButton}" Padding="14,12" Click="WizardGo_Click">
+          <TextBlock Text="⚡  Подобрать и включить" FontSize="14.5" FontWeight="SemiBold" Foreground="White"/>
+        </Button>
+        <Button Margin="0,10,0,0" Style="{StaticResource LinkButton}" HorizontalAlignment="Center"
+                Foreground="{StaticResource Muted}" Content="Сам разберусь" Click="WizardSkip_Click"/>
+      </StackPanel>
+    </Border>
+  </Grid>
+  </Grid>
+</Window>

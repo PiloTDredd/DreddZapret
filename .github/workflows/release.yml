@@ -1,0 +1,52 @@
+name: release
+
+# Релиз по тегу: git tag v1.0.0 && git push origin v1.0.0
+# Собирает DreddZapret.exe прямо из исходников и выкладывает его в GitHub Releases.
+# Имя файла постоянное — на него завязано самообновление программы и ссылка «Скачать» в README.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Version from tag
+        id: ver
+        shell: bash
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish (single exe, .NET inside)
+        run: >
+          dotnet publish src/DreddZapret/DreddZapret.csproj -c Release -o out
+          -p:Version=${{ steps.ver.outputs.version }}
+
+      - name: SHA-256
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash out/DreddZapret.exe -Algorithm SHA256).Hash.ToLower()
+          "$h  DreddZapret.exe" | Out-File out/SHA256.txt -Encoding ascii
+          Get-Content out/SHA256.txt
+
+      - name: Release notes
+        shell: bash
+        run: |
+          notes="docs/releases/v${{ steps.ver.outputs.version }}.md"
+          if [ -f "$notes" ]; then cp "$notes" release-notes.md; else echo "DreddZapret ${{ steps.ver.outputs.version }}" > release-notes.md; fi
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: DreddZapret ${{ steps.ver.outputs.version }}
+          body_path: release-notes.md
+          files: |
+            out/DreddZapret.exe
+            out/SHA256.txt

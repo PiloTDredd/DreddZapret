@@ -1,0 +1,1233 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Navigation;
+using System.Windows.Threading;
+using DreddZapret.Core;
+using Forms = System.Windows.Forms;
+using MediaBrush = System.Windows.Media.Brush;
+
+namespace DreddZapret;
+
+public partial class MainWindow : Window
+{
+    private readonly AppConfig _cfg = AppConfig.Load();
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private Forms.NotifyIcon? _tray;
+    private Forms.ToolStripMenuItem? _trayToggle;
+    private System.Drawing.Icon? _iconOn, _iconOff;
+    private bool _busy, _loading, _exiting;
+    private RunState _lastState = (RunState)(-1);
+    private ReleaseInfo? _pendingUpdate;
+    private CancellationTokenSource? _autoPickCts;
+    private readonly DispatcherTimer _watchTimer = new();
+    private bool _checking;
+    private TestResult? _lastCheck;
+    private DateTime _lastCheckAt;
+    private List<Issue> _issues = new();
+    private int _watchFails;
+
+    // Подписи для выпадающих списков настроек (индексы совпадают с ZapretSettings.*Modes)
+    private static readonly string[] GameLabels = { "выкл", "TCP + UDP", "только TCP", "только UDP" };
+    private static readonly string[] YtLabels = { "выкл", "ws-fake", "ws-disorder (по умолчанию)", "ws-disorder2" };
+    private static readonly string[] IpsetLabels = { "по списку (рекомендуется)", "выкл", "все IP" };
+
+    private readonly IProgress<string> _log;
+    private readonly IProgress<string> _status;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        _log = new Progress<string>(Log);
+        _status = new Progress<string>(t => { if (_busy) StateText.Text = t; });
+        Loaded += OnLoaded;
+        Closing += OnClosing;
+        StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) Hide(); };
+        _timer.Tick += (_, _) => RefreshState();
+        _watchTimer.Interval = TimeSpan.FromMinutes(Math.Max(1, _cfg.WatchdogMinutes));
+        _watchTimer.Tick += async (_, _) => await WatchdogTickAsync();
+        if (string.IsNullOrEmpty(AppInfo.DonateUrl))
+            CoffeeBtn.Visibility = DonateBtn.Visibility = Visibility.Collapsed;
+        if (string.IsNullOrEmpty(AppInfo.GitHubUrl))
+            GitHubBtn.Visibility = Visibility.Collapsed;
+        SetupTray();
+    }
+
+    // =============== Инициализация ===============
+
+    private async void OnLoaded(object? sender, RoutedEventArgs e)
+    {
+        Log($"DreddZapret {Updater.AppVersion} запущен");
+        if (App.JustUpdated)
+            _tray?.ShowBalloonTip(4000, "DreddZapret", $"Обновлено до версии {Updater.AppVersion} ✓", Forms.ToolTipIcon.Info);
+
+        if (!Paths.CoreInstalled)
+        {
+            Log("zapret не найден рядом с программой — скачиваю последнюю версию");
+            await InstallCoreAsync();
+        }
+
+        LoadAll();
+        _timer.Start();
+        _watchTimer.Start();
+
+        if (!_cfg.FirstRunDone && Paths.CoreInstalled)
+        {
+            WizServiceSwitch.IsChecked = true;
+            WizardOverlay.Visibility = Visibility.Visible;
+        }
+        else if (_cfg.StartBypassOnLaunch && ZapretRunner.GetState() == RunState.Stopped && Paths.CoreInstalled)
+            await StartAsync();
+        else if (ZapretRunner.GetState() != RunState.Stopped)
+            _ = CheckConnectionAsync();
+
+        if (_cfg.CheckUpdatesOnLaunch && Paths.CoreInstalled)
+            _ = CheckUpdatesAsync(silent: true);
+
+        _ = RunDiagnosticsAsync(userAsked: false);
+#if UITEST
+        if (Demo) await CheckConnectionAsync();
+        if (Environment.GetEnvironmentVariable("ZD_DEMO_SITE") is { Length: > 0 } demoSite)
+            ShowSiteResult(demoSite, "Ok");
+        if (double.TryParse(Environment.GetEnvironmentVariable("ZD_SCROLL"), out var off))
+        {
+            await Task.Delay(1500);
+            MainScroll.ScrollToVerticalOffset(off);
+        }
+#endif
+    }
+
+    private void LoadAll()
+    {
+        _loading = true;
+        try
+        {
+            VersionText.Text = $"v{Updater.AppVersion} · zapret {Updater.LocalVersion() ?? "—"}";
+
+            var svcStrategy = ZapretRunner.InstalledServiceStrategy();
+            var want = ZapretRunner.ServiceInstalled() && svcStrategy != null ? svcStrategy : _cfg.Strategy;
+            RefreshStrategyItems(want);
+
+            GameBox.ItemsSource = GameLabels;
+            GameBox.SelectedIndex = Array.IndexOf(ZapretSettings.GameModes, ZapretSettings.ReadGameFilter().Mode);
+
+            YtBox.ItemsSource = YtLabels;
+            YtBox.SelectedIndex = Array.IndexOf(ZapretSettings.YoutubeWsModes, ZapretSettings.ReadYoutubeWs());
+
+            IpsetBox.ItemsSource = IpsetLabels;
+            IpsetBox.SelectedIndex = Array.IndexOf(ZapretSettings.IpsetModes, ZapretSettings.ReadIpset());
+
+            ServiceSwitch.IsChecked = ZapretRunner.ServiceInstalled();
+            LaunchSwitch.IsChecked = _cfg.StartBypassOnLaunch;
+            RefreshSites();
+            WatchSwitch.IsChecked = _cfg.WatchdogEnabled;
+        }
+        finally { _loading = false; }
+        RefreshState(force: true);
+    }
+
+    /// <summary>Первая установка: качаем с GitHub, при неудаче предлагаем выбрать архив вручную.</summary>
+    private async Task InstallCoreAsync()
+    {
+        var ok = false;
+        await RunBusy("Скачиваю zapret…", async () =>
+        {
+            try
+            {
+                var rel = await Updater.GetLatestZapretAsync();
+                await Updater.InstallAsync(rel, _log, _status);
+                ok = true;
+            }
+            catch (Exception ex) { Log("Ошибка: " + ex.Message); }
+        });
+        if (ok) return;
+
+        var answer = MessageBox.Show(this,
+            "Не получилось скачать zapret с GitHub (подробности в логе).\n\n" +
+            "Если у тебя уже есть архив zapret-discord-youtube (.zip) или распакованная папка — выбери его.\n" +
+            "Скачать вручную: github.com/Flowseal/zapret-discord-youtube/releases\n\nВыбрать файл?",
+            "DreddZapret", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+        if (answer == MessageBoxResult.Yes) await InstallFromFileAsync();
+    }
+
+    private async Task InstallFromFileAsync()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Архив zapret (.zip) или service.bat из распакованной папки",
+            Filter = "zapret (*.zip; service.bat)|*.zip;service.bat|Все файлы|*.*",
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        var path = dlg.FileName;
+
+        var hadService = ZapretRunner.ServiceInstalled();
+        await RunBusy("Устанавливаю zapret…", async () =>
+        {
+            if (hadService) await ZapretRunner.RemoveServicesAsync();
+            else await ZapretRunner.StopAllAsync();
+            if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                await Updater.InstallFromZipAsync(path, _log);
+            else
+                await Updater.InstallFromFolderAsync(System.IO.Path.GetDirectoryName(path)!, _log);
+        });
+        LoadAll();
+    }
+
+    private async void InstallFromFile_Click(object sender, RoutedEventArgs e) => await InstallFromFileAsync();
+
+    private string? SelectedStrategy => (StrategyBox.SelectedItem as StrategyItem)?.Name;
+
+    /// <summary>Пересобрать список стратегий со значками последних проверок.</summary>
+    private void RefreshStrategyItems(string? select = null)
+    {
+        select ??= SelectedStrategy;
+        var wasLoading = _loading;
+        _loading = true;
+        try
+        {
+            var items = Strategies.List().Select(n => StrategyItem.Create(n, _cfg.Scores.GetValueOrDefault(n), this)).ToList();
+            StrategyBox.ItemsSource = items;
+            StrategyBox.SelectedItem = items.FirstOrDefault(i => i.Name == select) ?? items.FirstOrDefault();
+        }
+        finally { _loading = wasLoading; }
+    }
+
+    /// <summary>Стратегия, которая реально работает сейчас (служба может стоять с другой).</summary>
+    private string? RunningStrategy() => ZapretRunner.GetState() switch
+    {
+        RunState.RunningService => ZapretRunner.InstalledServiceStrategy() ?? SelectedStrategy,
+        RunState.RunningProcess => SelectedStrategy,
+        _ => null,
+    };
+
+    // =============== Состояние ===============
+
+    private void RefreshState(bool force = false)
+    {
+        if (_busy && !force) return;
+        var st = Paths.CoreInstalled ? ZapretRunner.GetState() : RunState.Stopped;
+#if UITEST
+        if (Demo) st = RunState.RunningProcess;
+#endif
+        if (st == _lastState && !force) return;
+        _lastState = st;
+
+        var on = st != RunState.Stopped;
+        SetPowerVisual(on);
+        StateText.Text = on ? "Обход работает" : "Выключено";
+        StateSubText.Text = st switch
+        {
+            RunState.RunningService => $"служба · {ZapretRunner.InstalledServiceStrategy() ?? SelectedStrategy}",
+            RunState.RunningProcess => SelectedStrategy ?? "",
+            _ => "Нажми, чтобы включить",
+        };
+
+        if (_tray != null)
+        {
+            _tray.Icon = on ? _iconOn : _iconOff;
+            _tray.Text = on ? "DreddZapret — работает" : "DreddZapret — выключено";
+            if (_trayToggle != null) _trayToggle.Text = on ? "Выключить" : "Включить";
+        }
+    }
+
+    private void SetBusy(bool busy, string? text = null)
+    {
+        _busy = busy;
+        foreach (var c in new Control[] { PowerBtn, StrategyBox, AutoPickBtn, ServiceSwitch, LaunchSwitch,
+                     GameBox, YtBox, IpsetBox, CheckUpdBtn, IpsetUpdBtn, RemoveBtn, UpdateNowBtn, AppUpdateNowBtn, FromFileBtn, CheckConnBtn, DiagBtn, SiteCheckBtn, SiteAddBtn, DiscordCacheBtn })
+            c.IsEnabled = !busy;
+        if (busy)
+        {
+            StateText.Text = text ?? "Подождите…";
+            StateSubText.Text = "";
+            Progress.Visibility = Visibility.Visible;
+            Progress.IsIndeterminate = true;
+        }
+        else
+        {
+            Progress.Visibility = Visibility.Collapsed;
+            RefreshState(force: true);
+        }
+    }
+
+    private async Task<bool> RunBusy(string text, Func<Task> action)
+    {
+        if (_busy) return false;
+        SetBusy(true, text);
+        try { await action(); return true; }
+        catch (Exception ex)
+        {
+            Log("Ошибка: " + ex.Message);
+            MessageBox.Show(this, ex.Message, "DreddZapret", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+        finally { SetBusy(false); }
+    }
+
+    // =============== Старт / стоп ===============
+
+    private async Task StartAsync()
+    {
+        var s = SelectedStrategy;
+        if (s == null) { Log("Нет стратегий — zapret не установлен?"); return; }
+        var asService = ServiceSwitch.IsChecked == true;
+        var ok = await RunBusy("Запускаю…", async () =>
+        {
+            await ZapretRunner.StopAllAsync();
+            await Task.Run(() =>
+            {
+                if (asService) ZapretRunner.InstallService(s);
+                else ZapretRunner.StartProcess(s);
+            });
+            Log($"Включено: {s}" + (asService ? " (служба)" : ""));
+        });
+        if (ok)
+        {
+            _watchFails = 0;
+            await Task.Delay(2000);
+            await CheckConnectionAsync();
+        }
+    }
+
+    private async Task StopAsync()
+    {
+        await RunBusy("Останавливаю…", async () =>
+        {
+            await ZapretRunner.StopAllAsync();
+            Log("Выключено");
+        });
+        SetDots(null, null);
+        ConnText.Text = "обход выключен";
+    }
+
+    private async Task RestartIfRunningAsync()
+    {
+        if (ZapretRunner.GetState() != RunState.Stopped)
+        {
+            Log("Перезапуск с новыми параметрами…");
+            await StartAsync();
+        }
+    }
+
+    private async void Power_Click(object sender, RoutedEventArgs e) => await ToggleAsync();
+
+    private async Task ToggleAsync()
+    {
+        if (ZapretRunner.GetState() == RunState.Stopped) await StartAsync();
+        else await StopAsync();
+    }
+
+    private async void Strategy_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || SelectedStrategy == null) return;
+        _cfg.Strategy = SelectedStrategy;
+        _cfg.Save();
+        await RestartIfRunningAsync();
+    }
+
+    private async void Service_Click(object sender, RoutedEventArgs e)
+    {
+        if (ServiceSwitch.IsChecked == true)
+        {
+            await StartAsync(); // StartAsync ставит службу, раз переключатель включён
+            if (!ZapretRunner.ServiceInstalled()) ServiceSwitch.IsChecked = false;
+        }
+        else
+        {
+            var wasOn = ZapretRunner.GetState() != RunState.Stopped;
+            await RunBusy("Удаляю службу…", async () =>
+            {
+                await ZapretRunner.RemoveServicesAsync();
+                Log("Служба удалена");
+            });
+            if (wasOn) await StartAsync(); // продолжаем работать обычным процессом
+        }
+    }
+
+    private void Launch_Click(object sender, RoutedEventArgs e)
+    {
+        _cfg.StartBypassOnLaunch = LaunchSwitch.IsChecked == true;
+        _cfg.Save();
+    }
+
+    private void Watch_Click(object sender, RoutedEventArgs e)
+    {
+        _cfg.WatchdogEnabled = WatchSwitch.IsChecked == true;
+        _cfg.Save();
+        _watchFails = 0;
+    }
+
+    private async void Setting_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading) return;
+        try
+        {
+            if (sender == GameBox && GameBox.SelectedIndex >= 0)
+                ZapretSettings.WriteGameMode(ZapretSettings.GameModes[GameBox.SelectedIndex]);
+            else if (sender == YtBox && YtBox.SelectedIndex >= 0)
+                ZapretSettings.WriteYoutubeWs(ZapretSettings.YoutubeWsModes[YtBox.SelectedIndex]);
+            else if (sender == IpsetBox && IpsetBox.SelectedIndex >= 0)
+            {
+                var target = ZapretSettings.IpsetModes[IpsetBox.SelectedIndex];
+                if (target == "loaded" && !ZapretSettings.IpsetBackupExists && ZapretSettings.ReadIpset() != "loaded")
+                {
+                    // списка нет — просто скачиваем свежий, это и есть режим «по списку»
+                    await RunBusy("Скачиваю список IP…", async () =>
+                    {
+                        await Updater.UpdateIpsetAsync();
+                        Log("ipset-all.txt скачан, IPSet: по списку");
+                    });
+                    _loading = true;
+                    IpsetBox.SelectedIndex = Array.IndexOf(ZapretSettings.IpsetModes, ZapretSettings.ReadIpset());
+                    _loading = false;
+                    await RestartIfRunningAsync();
+                    return;
+                }
+                var err = ZapretSettings.WriteIpset(target);
+                if (err != null)
+                {
+                    Log(err);
+                    _loading = true;
+                    IpsetBox.SelectedIndex = Array.IndexOf(ZapretSettings.IpsetModes, ZapretSettings.ReadIpset());
+                    _loading = false;
+                    return;
+                }
+            }
+        }
+        catch (Exception ex) { Log("Ошибка: " + ex.Message); return; }
+        await RestartIfRunningAsync();
+    }
+
+    // =============== Автоподбор ===============
+
+    private async void AutoPick_Click(object sender, RoutedEventArgs e)
+    {
+        // во время автоподбора кнопка работает как «Остановить»
+        if (_autoPickCts is { IsCancellationRequested: false } && _busy)
+        {
+            _autoPickCts.Cancel();
+            AutoPickBtn.IsEnabled = false;
+            AutoPickBtn.Content = "Останавливаю…";
+            return;
+        }
+        await AutoPickAsync(ask: true);
+    }
+
+    /// <summary>Перебрать все стратегии, запомнить результаты, включить лучшую.</summary>
+    private async Task<TestResult?> AutoPickAsync(bool ask)
+    {
+        var all = Strategies.List();
+        if (all.Count == 0 || _busy) return null;
+        if (ask && MessageBox.Show(this,
+                $"Проверю все {all.Count} стратегий по очереди (≈{all.Count * 9 / 60 + 1} мин).\n" +
+                "Интернет в это время будет «моргать». Поехали?",
+                "Автоподбор", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+            return null;
+
+        // VPN делает результаты автоподбора бессмысленными — предупреждаем заранее
+        await RunDiagnosticsAsync(userAsked: false);
+        var vpn = _issues.FirstOrDefault(i => i.IsVpn);
+        if (vpn != null && MessageBox.Show(this,
+                $"{vpn.Title}.\n\n{vpn.Hint}\n\nВсё равно запустить автоподбор?",
+                "Автоподбор", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            return null;
+
+        var asService = ServiceSwitch.IsChecked == true;
+        _autoPickCts = new CancellationTokenSource();
+        SetBusy(true, "Подбираю стратегию…");
+        AutoPickBtn.Content = "■ Остановить";
+        AutoPickBtn.IsEnabled = true;
+        Progress.IsIndeterminate = false;
+        SetDots(null, null);
+        ConnText.Text = "идёт автоподбор…";
+        var progress = new Progress<double>(v =>
+        {
+            Progress.Value = v * 100;
+            StateSubText.Text = $"{Math.Min(all.Count, (int)Math.Round(v * all.Count) + 1)} из {all.Count}";
+        });
+        TestResult? best = null;
+        var cancelled = false;
+        try
+        {
+            if (asService) await ZapretRunner.RemoveServicesAsync(); // служба мешает тестам
+            var results = await Tester.RunAllAsync(all, _log, progress, _autoPickCts.Token);
+            // с подключённым VPN замеры неверные — не портим ими сохранённые результаты
+            if (VpnOn) Log("Включён VPN — результаты этого прогона не сохраняю");
+            else foreach (var r in results) _cfg.Remember(r);
+
+            Log("—— Топ-5 ——");
+            foreach (var r in results.Take(5))
+                Log($"  {r.Ok}/{r.Total}  {r.AvgMs,5:0} мс  {r.Strategy}");
+
+            best = results.FirstOrDefault();
+            if (best == null || best.Ok == 0)
+            {
+                best = null;
+                Log("Ни одна стратегия не прошла проверку.");
+            }
+            else
+            {
+                Log($"Лучшая: {best.Strategy}");
+                _cfg.Strategy = best.Strategy;
+            }
+            _cfg.Save();
+            RefreshStrategyItems(best?.Strategy);
+        }
+        catch (OperationCanceledException)
+        {
+            cancelled = true;
+            Log("Автоподбор остановлен");
+            await ZapretRunner.StopAllAsync(); // гасим стратегию, которая тестировалась в момент отмены
+        }
+        catch (Exception ex) { Log("Ошибка автоподбора: " + ex.Message); }
+        finally
+        {
+            _autoPickCts = null;
+            AutoPickBtn.Content = "⚡ Автоподбор";
+            SetBusy(false);
+        }
+
+        if (cancelled)
+        {
+            if (asService) ServiceSwitch.IsChecked = ZapretRunner.ServiceInstalled();
+            ConnText.Text = "автоподбор остановлен";
+            return null;
+        }
+
+        if (best == null)
+        {
+            MessageBox.Show(this,
+                "Ни одна стратегия не открыла Discord и YouTube.\n\n" +
+                "Что можно попробовать:\n" +
+                "• выключить VPN / прокси, если он запущен\n" +
+                "• нажать «Обновить списки IP» и повторить\n" +
+                "• в настройках поставить IPSet → «все IP»\n" +
+                "• проверить, не запущен ли другой обход (GoodbyeDPI и т.п.)",
+                "Автоподбор", MessageBoxButton.OK, MessageBoxImage.Information);
+            if (asService) ServiceSwitch.IsChecked = ZapretRunner.ServiceInstalled();
+            return null;
+        }
+
+        await StartAsync();
+        return best;
+    }
+
+    // =============== Мастер первого запуска ===============
+
+    private async void WizardGo_Click(object sender, RoutedEventArgs e)
+    {
+        WizardOverlay.Visibility = Visibility.Collapsed;
+        ServiceSwitch.IsChecked = WizServiceSwitch.IsChecked == true;
+        _cfg.FirstRunDone = true;
+        _cfg.WatchdogEnabled = true;
+        WatchSwitch.IsChecked = true;
+        _cfg.Save();
+
+        var best = await AutoPickAsync(ask: false);
+        if (best != null)
+        {
+            var (d, dt) = best.Group(Tester.Discord);
+            var (y, yt) = best.Group(Tester.YouTube);
+            MessageBox.Show(this,
+                $"Готово! Обход включён.\n\nСтратегия: {best.Strategy}\n" +
+                $"Discord: {d}/{dt}   YouTube: {y}/{yt}\n\n" +
+                (ServiceSwitch.IsChecked == true ? "Обход будет запускаться вместе с Windows. " : "") +
+                "Окно можно закрыть — я останусь в трее.",
+                "DreddZapret", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private void WizardSkip_Click(object sender, RoutedEventArgs e)
+    {
+        WizardOverlay.Visibility = Visibility.Collapsed;
+        _cfg.FirstRunDone = true;
+        _cfg.Save();
+    }
+
+    // =============== Проверка связи и сторож ===============
+
+    private async void CheckConn_Click(object sender, RoutedEventArgs e) => await CheckConnectionAsync();
+
+    private async Task<TestResult?> CheckConnectionAsync()
+    {
+        if (_checking || _busy) return null;
+#if UITEST
+        if (Demo)
+        {
+            SetDots((3, 3), (3, 3));
+            ConnText.Text = "проверено в 21:40 · 142 мс · всё работает";
+            return null;
+        }
+#endif
+        _checking = true;
+        CheckConnBtn.IsEnabled = false;
+        ConnText.Text = "проверяю…";
+        DiscordDot.Fill = YouTubeDot.Fill = (MediaBrush)FindResource("Muted");
+        try
+        {
+            var running = RunningStrategy();
+            var r = await Tester.TestOnceAsync(running ?? "");
+            _lastCheck = r;
+            _lastCheckAt = DateTime.Now;
+            var d = r.Group(Tester.Discord);
+            var y = r.Group(Tester.YouTube);
+            SetDots(d, y);
+
+            var down = new[] { (Tester.Discord, d), (Tester.YouTube, y) }
+                .Where(x => !TestResult.Works(x.Item2)).Select(x => x.Item1).ToList();
+            ConnText.Text = (running == null ? "без обхода · " : "") +
+                            $"проверено в {DateTime.Now:HH:mm}" +
+                            (r.Ok > 0 ? $" · {r.AvgMs:0} мс" : "") +
+                            (down.Count == 0 ? " · всё работает" : $" · не работает: {string.Join(", ", down)}");
+            ConnText.ToolTip = string.Join(Environment.NewLine, r.Targets.Select(t => $"{(t.Ok ? "✓" : "✗")}  {t.Name}" + (t.Ok ? $" — {t.Ms:0} мс" : "")));
+            if (VpnOn) ConnText.Text += " · включён VPN — результат неточный";
+            else if (down.Count > 0 && running != null)
+                ConnText.Text += " — попробуй «Автоподбор»";
+
+            if (running != null && !VpnOn)
+            {
+                _cfg.Remember(r);
+                _cfg.Save();
+                if (!StrategyBox.IsDropDownOpen) RefreshStrategyItems();
+            }
+            return r;
+        }
+        finally
+        {
+            _checking = false;
+            CheckConnBtn.IsEnabled = !_busy;
+        }
+    }
+
+    /// <summary>Зелёный — работает, красный — нет, серый — не проверяли.</summary>
+    private void SetDots((int Ok, int Total)? discord, (int Ok, int Total)? youtube)
+    {
+        MediaBrush Pick((int Ok, int Total)? g) =>
+            g == null ? (MediaBrush)FindResource("Off")
+            : TestResult.Works(g.Value) ? (MediaBrush)FindResource("Ok")
+            : (MediaBrush)FindResource("Bad");
+        DiscordDot.Fill = Pick(discord);
+        YouTubeDot.Fill = Pick(youtube);
+    }
+
+    private async Task WatchdogTickAsync()
+    {
+        if (!_cfg.WatchdogEnabled || _busy || ZapretRunner.GetState() == RunState.Stopped) return;
+        var r = await CheckConnectionAsync();
+        if (r == null) return;
+
+        var broken = !r.AllWork;
+        if (!broken) { _watchFails = 0; return; }
+
+        _watchFails++;
+        Log($"Сторож: связь не в порядке ({r.Failed})");
+        // две неудачи подряд, чтобы не дёргать из-за разового сбоя сети
+        if (_watchFails == 2)
+            _tray?.ShowBalloonTip(8000, "DreddZapret — что-то отвалилось",
+                "Discord или YouTube перестали открываться. Нажми, чтобы открыть и подобрать стратегию заново.",
+                Forms.ToolTipIcon.Warning);
+    }
+
+#if UITEST
+    /// <summary>Демо-режим для скриншотов README (только тестовая сборка).</summary>
+    private static bool Demo => Environment.GetEnvironmentVariable("ZD_DEMO") == "1";
+#endif
+
+    // =============== Анимация кнопки ===============
+
+    private bool? _powerOn;
+
+    /// <summary>Плавная смена цвета и «дыхание» вокруг кнопки, пока обход работает.</summary>
+    private void SetPowerVisual(bool on)
+    {
+        if (_powerOn == on) return;
+        _powerOn = on;
+        var target = ((SolidColorBrush)FindResource(on ? "Ok" : "Off")).Color;
+        var from = (PowerBtn.Background as SolidColorBrush)?.Color ?? target;
+        var brush = new SolidColorBrush(from);
+        PowerBtn.Background = brush;
+        brush.BeginAnimation(SolidColorBrush.ColorProperty,
+            new System.Windows.Media.Animation.ColorAnimation(target, TimeSpan.FromMilliseconds(350)));
+
+        if (on)
+        {
+            var dur = TimeSpan.FromSeconds(2.2);
+            var ease = new System.Windows.Media.Animation.SineEase();
+            PowerPulse.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0.35, 0, dur)
+                { RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever, EasingFunction = ease });
+            var scale = new System.Windows.Media.Animation.DoubleAnimation(1.0, 1.28, dur)
+                { RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever, EasingFunction = ease };
+            PulseScale.BeginAnimation(ScaleTransform.ScaleXProperty, scale);
+            PulseScale.BeginAnimation(ScaleTransform.ScaleYProperty, scale);
+        }
+        else
+        {
+            PowerPulse.BeginAnimation(OpacityProperty, null);
+            PowerPulse.Opacity = 0;
+            PulseScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            PulseScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        }
+    }
+
+    // =============== Мои сайты ===============
+
+    private void RefreshSites()
+    {
+        var sites = Paths.CoreInstalled ? UserSites.Read() : new List<string>();
+        SiteList.ItemsSource = sites;
+        SiteEmpty.Visibility = sites.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void ShowSiteResult(string text, string brushKey)
+    {
+        SiteResult.Text = text;
+        SiteResult.Foreground = (MediaBrush)FindResource(brushKey);
+        SiteResult.Visibility = Visibility.Visible;
+    }
+
+    private string? ReadSiteInput()
+    {
+        var domain = UserSites.Normalize(SiteInput.Text);
+        if (domain == null)
+            ShowSiteResult("Это не похоже на адрес сайта. Пример: rutracker.org", "Warn");
+        return domain;
+    }
+
+    private async void SiteInput_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.Enter) await CheckSiteAsync();
+    }
+
+    private async void SiteCheck_Click(object sender, RoutedEventArgs e) => await CheckSiteAsync();
+
+    private async Task CheckSiteAsync()
+    {
+        var domain = ReadSiteInput();
+        if (domain == null) return;
+        SiteCheckBtn.IsEnabled = false;
+        ShowSiteResult($"Проверяю {domain}…", "Muted");
+        try
+        {
+            var on = ZapretRunner.GetState() != RunState.Stopped;
+            var inLists = UserSites.Read().Contains(domain) || UserSites.InGeneralList(domain);
+            var (ok, ms, detail) = await UserSites.CheckAsync(domain);
+            if (ok)
+                ShowSiteResult($"✓ {domain} открывается ({ms:0} мс)" + (inLists ? " · уже в обходе" : ""), "Ok");
+            else if (!on)
+                ShowSiteResult($"✗ {domain} не открывается ({detail}). Обход сейчас выключен — включи его и проверь ещё раз.", "Bad");
+            else if (!inLists)
+                ShowSiteResult($"✗ {domain} не открывается ({detail}). Нажми «Добавить» — включу обход и для него.", "Bad");
+            else
+                ShowSiteResult($"✗ {domain} не открывается ({detail}), хотя он уже в обходе. Попробуй «Автоподбор» или IPSet → «все IP».", "Bad");
+            if (VpnOn) SiteResult.Text += Environment.NewLine + "⚠ Включён VPN — результат неточный, проверь без него.";
+            Log($"Сайт {domain}: {(ok ? "открывается" : "не открывается — " + detail)}");
+        }
+        finally { SiteCheckBtn.IsEnabled = !_busy; }
+    }
+
+    private bool VpnOn => _issues.Any(i => i.Id == "vpn-fakeip");
+
+    private async void SiteAdd_Click(object sender, RoutedEventArgs e)
+    {
+        var domain = ReadSiteInput();
+        if (domain == null) return;
+        if (UserSites.Read().Contains(domain)) { ShowSiteResult($"{domain} уже в твоём списке", "Muted"); return; }
+        if (UserSites.InGeneralList(domain))
+        {
+            ShowSiteResult($"{domain} уже есть в общем списке zapret — добавлять не нужно", "Muted");
+            return;
+        }
+
+        try { UserSites.Add(domain); }
+        catch (Exception ex) { ShowSiteResult("Не удалось сохранить: " + ex.Message, "Bad"); return; }
+        Log($"Добавлен сайт: {domain}");
+        SiteInput.Text = "";
+        RefreshSites();
+
+        if (ZapretRunner.GetState() == RunState.Stopped)
+        {
+            ShowSiteResult($"{domain} добавлен. Включи обход, чтобы он заработал.", "Ok");
+            return;
+        }
+        ShowSiteResult($"{domain} добавлен, перезапускаю обход…", "Muted");
+        await StartAsync(); // списки читаются при старте winws
+        var (ok, ms, detail) = await UserSites.CheckAsync(domain);
+        ShowSiteResult(ok
+            ? $"✓ {domain} добавлен и открывается ({ms:0} мс)"
+            : $"{domain} добавлен, но пока не открывается ({detail}). Попробуй «Автоподбор» или IPSet → «все IP». " +
+              "Если не поможет — сайт, скорее всего, заблокирован по IP, тут zapret бессилен.",
+            ok ? "Ok" : "Warn");
+        if (VpnOn) SiteResult.Text += Environment.NewLine + "⚠ Включён VPN — результат неточный, проверь без него.";
+    }
+
+    private async void SiteRemove_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not string domain) return;
+        UserSites.Remove(domain);
+        Log($"Убран сайт: {domain}");
+        RefreshSites();
+        SiteResult.Visibility = Visibility.Collapsed;
+        await RestartIfRunningAsync();
+    }
+
+    // =============== Кэш Discord ===============
+
+    private async void DiscordCache_Click(object sender, RoutedEventArgs e) => await ClearDiscordCacheAsync();
+
+    private async Task ClearDiscordCacheAsync()
+    {
+        if (MessageBox.Show(this,
+                "Закрою Discord и удалю его кэш (Cache, Code Cache, GPUCache).\n" +
+                "Помогает, если Discord висит на загрузке или «Checking for updates…». Переписка и настройки не пострадают.\n\nПродолжить?",
+                "Очистить кэш Discord", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        var lines = await Task.Run(DiscordCache.Clear);
+        if (lines.Count == 0) Log("Discord не найден");
+        foreach (var l in lines) Log(l);
+        if (lines.Count > 0) Log("Готово — запусти Discord заново");
+    }
+
+    // =============== Диагностика ===============
+
+    private sealed class IssueView
+    {
+        public Issue Issue { get; init; } = null!;
+        public string Title => Issue.Title;
+        public string Hint => Issue.Hint;
+        public string? FixLabel => Issue.FixLabel;
+        public Visibility FixVisibility => Issue.Fix != null ? Visibility.Visible : Visibility.Collapsed;
+        public MediaBrush? LevelBrush { get; init; }
+    }
+
+    private async Task RunDiagnosticsAsync(bool userAsked)
+    {
+        try { _issues = await Diagnostics.RunAsync(); }
+        catch (Exception ex) { Log("Диагностика не удалась: " + ex.Message); return; }
+#if UITEST
+        if (Demo) _issues = Environment.GetEnvironmentVariable("ZD_DEMO_DIAG") == "1"
+            ? new List<Issue>
+            {
+                new() { Id = "goodbyedpi", Level = IssueLevel.Error, Title = "Запущен GoodbyeDPI",
+                        Hint = "Он конфликтует с zapret. Закрой его (и убери из автозагрузки).", FixLabel = "Закрыть", Fix = () => Task.CompletedTask },
+                new() { Id = "foreign-zapret", Level = IssueLevel.Error, Title = "Работает другая копия zapret",
+                        Hint = @"Папка: %USERPROFILE%\Desktop\zapret-discord-youtube-1.9.1. Две копии мешают друг другу — останови чужую.", FixLabel = "Остановить", Fix = () => Task.CompletedTask },
+                new() { Id = "proxy", Level = IssueLevel.Warning, Title = "Включён системный прокси",
+                        Hint = "127.0.0.1:8080. Если ты не пользуешься прокси — выключи его в Параметрах Windows → Сеть → Прокси." },
+            }
+            : new List<Issue>();
+#endif
+
+
+        DiagList.ItemsSource = _issues.Select(i => new IssueView
+        {
+            Issue = i,
+            LevelBrush = (MediaBrush)FindResource(i.Level == IssueLevel.Error ? "Bad" : "Warn"),
+        }).ToList();
+        DiagTitle.Text = _issues.Count == 1 ? "Найдена проблема" : $"Найдены проблемы: {_issues.Count}";
+        DiagCard.Visibility = _issues.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        if (_issues.Count > 0)
+        {
+            Log("Диагностика: " + string.Join("; ", _issues.Select(i => i.Title)));
+            if (userAsked) MainScroll.ScrollToTop();
+        }
+        else if (userAsked)
+        {
+            Log("Диагностика: проблем не найдено");
+            MessageBox.Show(this, "Проблем не найдено 👍", "Диагностика", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private async void DiagRecheck_Click(object sender, RoutedEventArgs e) => await RunDiagnosticsAsync(userAsked: true);
+
+    private void DiagHide_Click(object sender, RoutedEventArgs e) => DiagCard.Visibility = Visibility.Collapsed;
+
+    private async void DiagFix_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not IssueView v || v.Issue.Fix == null) return;
+        var wasOn = ZapretRunner.GetState() != RunState.Stopped;
+        await RunBusy("Исправляю…", async () =>
+        {
+            await v.Issue.Fix();
+            Log($"Исправлено: {v.Issue.Title}");
+        });
+        await RunDiagnosticsAsync(userAsked: false);
+        // чужой zapret мог быть «нашим» обходом — если выключился, поднимем свой
+        if (wasOn && ZapretRunner.GetState() == RunState.Stopped) await StartAsync();
+    }
+
+    // =============== Отчёт для поддержки ===============
+
+    private async void CopyReport_Click(object sender, RoutedEventArgs e)
+    {
+        ReportBtn.IsEnabled = false;
+        try
+        {
+            await RunDiagnosticsAsync(userAsked: false);
+            var text = Diagnostics.Anonymize(BuildReport());
+            for (int i = 0; ; i++)
+            {
+                try { Clipboard.SetText(text); break; }
+                catch when (i < 5) { await Task.Delay(100); } // буфер может быть занят другой программой
+            }
+            Log("Отчёт скопирован — вставь его в чат (Ctrl+V)");
+            ReportBtn.Content = "Скопировано ✓";
+            await Task.Delay(2500);
+            ReportBtn.Content = "Скопировать отчёт";
+        }
+        catch (Exception ex) { Log("Не удалось скопировать отчёт: " + ex.Message); }
+        finally { ReportBtn.IsEnabled = true; }
+    }
+
+    private string BuildReport()
+    {
+        var sb = new System.Text.StringBuilder();
+        var st = ZapretRunner.GetState();
+        sb.AppendLine($"=== DreddZapret отчёт · {DateTime.Now:dd.MM.yyyy HH:mm} ===");
+        sb.AppendLine($"GUI {Updater.AppVersion} · zapret {Updater.LocalVersion() ?? "не установлен"} · Windows {Environment.OSVersion.Version}");
+        sb.AppendLine($"Папка: {Paths.AppDir}");
+        sb.AppendLine($"Состояние: {st switch { RunState.RunningService => "работает (служба)", RunState.RunningProcess => "работает (процесс)", _ => "выключен" }}" +
+                      $" · стратегия: {RunningStrategy() ?? SelectedStrategy ?? "—"}");
+        sb.AppendLine($"Служба zapret: {(ZapretRunner.ServiceInstalled() ? "установлена (" + (ZapretRunner.InstalledServiceStrategy() ?? "?") + ")" : "нет")}");
+        var gf = ZapretSettings.ReadGameFilter();
+        sb.AppendLine($"Настройки: игры={gf.Mode} · YouTube WS={ZapretSettings.ReadYoutubeWs()} · IPSet={ZapretSettings.ReadIpset()} · сторож={(_cfg.WatchdogEnabled ? "вкл" : "выкл")}");
+
+        sb.AppendLine();
+        if (_lastCheck != null)
+        {
+            sb.AppendLine($"Проверка связи ({_lastCheckAt:HH:mm}, стратегия: {(_lastCheck.Strategy == "" ? "без обхода" : _lastCheck.Strategy)}):");
+            foreach (var t in _lastCheck.Targets)
+                sb.AppendLine($"  {(t.Ok ? "OK  " : "FAIL")} {t.Name}" + (t.Ok ? $" {t.Ms:0} мс" : ""));
+        }
+        else sb.AppendLine("Проверка связи: не проводилась");
+
+        sb.AppendLine();
+        sb.AppendLine(_issues.Count == 0 ? "Диагностика: проблем нет" : "Диагностика:");
+        foreach (var i in _issues)
+            sb.AppendLine($"  [{(i.Level == IssueLevel.Error ? "!" : "?")}] {i.Title} — {i.Hint}");
+
+        var top = _cfg.Scores.OrderByDescending(kv => kv.Value.Ok).ThenBy(kv => kv.Value.AvgMs).Take(5).ToList();
+        if (top.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("Лучшие стратегии (последние проверки):");
+            foreach (var (name, sc) in top)
+                sb.AppendLine($"  {sc.Ok}/{sc.Total} · {sc.AvgMs:0} мс · {name} ({sc.At:dd.MM HH:mm})");
+        }
+
+        var lines = LogBox.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        sb.AppendLine();
+        sb.AppendLine("Лог (последние строки):");
+        foreach (var l in lines.Skip(Math.Max(0, lines.Length - 30))) sb.AppendLine("  " + l.TrimEnd());
+        return sb.ToString();
+    }
+
+    // =============== Обновления ===============
+
+    private async void CheckUpdates_Click(object sender, RoutedEventArgs e) => await CheckUpdatesAsync(silent: false);
+
+    private ReleaseInfo? _pendingAppUpdate;
+
+    private async Task CheckUpdatesAsync(bool silent)
+    {
+        // 1) сам GUI
+        if (!string.IsNullOrEmpty(Updater.AppRepo))
+        {
+            try
+            {
+                var app = await Updater.GetLatestAsync(Updater.AppRepo);
+                if (Updater.IsNewer(app.Version, Updater.AppVersion) && !string.IsNullOrEmpty(app.ExeUrl))
+                {
+                    _pendingAppUpdate = app;
+                    AppUpdateBannerText.Text = $"Вышла DreddZapret {app.Version} (у тебя {Updater.AppVersion})";
+                    AppUpdateBanner.ToolTip = string.IsNullOrWhiteSpace(app.Notes) ? null : app.Notes.Trim();
+                    AppUpdateBanner.Visibility = Visibility.Visible;
+                    Log($"Доступна новая версия DreddZapret {app.Version}");
+                    if (silent) _tray?.ShowBalloonTip(5000, "DreddZapret", $"Вышла DreddZapret {app.Version}", Forms.ToolTipIcon.Info);
+                }
+                else if (!silent) Log($"DreddZapret {Updater.AppVersion} — последняя версия");
+            }
+            catch (Exception ex)
+            {
+                if (!silent) Log("Не удалось проверить обновления программы: " + ex.Message);
+            }
+        }
+
+        // 2) движок zapret
+        try
+        {
+            var rel = await Updater.GetLatestZapretAsync();
+            var local = Updater.LocalVersion();
+            if (Updater.IsNewer(rel.Version, local))
+            {
+                _pendingUpdate = rel;
+                UpdateBannerText.Text = $"Вышел zapret {rel.Version} (у тебя {local ?? "—"})";
+                UpdateBanner.Visibility = Visibility.Visible;
+                Log($"Доступно обновление zapret {rel.Version}");
+                if (silent) _tray?.ShowBalloonTip(5000, "DreddZapret", $"Вышел zapret {rel.Version}", Forms.ToolTipIcon.Info);
+            }
+            else if (!silent) Log($"zapret {local} — последняя версия");
+        }
+        catch (Exception ex)
+        {
+            if (!silent) Log("Не удалось проверить обновления zapret: " + ex.Message);
+        }
+    }
+
+    private async void AppUpdateNow_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pendingAppUpdate == null) return;
+        var rel = _pendingAppUpdate;
+        string? newExe = null;
+        await RunBusy($"Обновляю DreddZapret до {rel.Version}…", async () =>
+        {
+            newExe = await Updater.DownloadSelfUpdateAsync(rel, _status);
+            Log($"DreddZapret {rel.Version} скачана, перезапускаюсь…");
+        });
+        if (newExe == null) return;
+
+        // Обход не трогаем: winws (процесс или служба) продолжает работать, новая версия его подхватит.
+        Process.Start(new ProcessStartInfo(newExe, $"--after-update {Environment.ProcessId}") { UseShellExecute = true });
+        _exiting = true;
+        if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
+        Application.Current.Shutdown();
+    }
+
+    private async void UpdateNow_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pendingUpdate == null) return;
+        var rel = _pendingUpdate;
+        var prevState = ZapretRunner.GetState();
+        var hadService = ZapretRunner.ServiceInstalled();
+
+        await RunBusy($"Обновляю zapret до {rel.Version}…", async () =>
+        {
+            if (hadService) await ZapretRunner.RemoveServicesAsync();
+            else await ZapretRunner.StopAllAsync();
+            await Updater.InstallAsync(rel, _log, _status);
+            _pendingUpdate = null;
+            UpdateBanner.Visibility = Visibility.Collapsed;
+        });
+
+        LoadAll();
+        ServiceSwitch.IsChecked = hadService;
+        if (prevState != RunState.Stopped || hadService) await StartAsync();
+    }
+
+    private async void UpdateIpset_Click(object sender, RoutedEventArgs e)
+    {
+        await RunBusy("Обновляю списки IP…", async () =>
+        {
+            await Updater.UpdateIpsetAsync();
+            Log("ipset-all.txt обновлён");
+        });
+        _loading = true;
+        IpsetBox.SelectedIndex = Array.IndexOf(ZapretSettings.IpsetModes, ZapretSettings.ReadIpset());
+        _loading = false;
+        await RestartIfRunningAsync();
+    }
+
+    private async void Remove_Click(object sender, RoutedEventArgs e)
+    {
+        if (MessageBox.Show(this, "Остановить обход и удалить службы zapret и WinDivert?", "DreddZapret",
+                MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        await RunBusy("Удаляю службы…", async () =>
+        {
+            await ZapretRunner.RemoveServicesAsync();
+            Log("Службы удалены");
+        });
+        ServiceSwitch.IsChecked = false;
+    }
+
+    private void OpenLists_Click(object sender, RoutedEventArgs e)
+    {
+        ZapretSettings.EnsureUserLists();
+        Process.Start(new ProcessStartInfo("explorer.exe", $"\"{Paths.ListsDir}\"") { UseShellExecute = true });
+    }
+
+    private void Donate_Click(object sender, RoutedEventArgs e) => OpenUrl(AppInfo.DonateUrl);
+    private void GitHub_Click(object sender, RoutedEventArgs e) => OpenUrl(AppInfo.GitHubUrl);
+
+    // не даём логу прокручивать всё окно к себе при каждой новой строке
+    private void LogBox_RequestBringIntoView(object sender, RequestBringIntoViewEventArgs e) => e.Handled = true;
+
+    private void Link_Navigate(object sender, RequestNavigateEventArgs e)
+    {
+        OpenUrl(e.Uri.AbsoluteUri);
+        e.Handled = true;
+    }
+
+    private static void OpenUrl(string url) =>
+        Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+
+    // =============== Лог ===============
+
+    private void Log(string msg)
+    {
+        LogBox.AppendText($"{DateTime.Now:HH:mm:ss}  {msg}\n");
+        LogBox.ScrollToEnd();
+    }
+
+    // =============== Трей ===============
+
+    private void SetupTray()
+    {
+        _iconOn = MakeTrayIcon(on: true);
+        _iconOff = MakeTrayIcon(on: false);
+
+        var menu = new Forms.ContextMenuStrip();
+        menu.Items.Add("Открыть", null, (_, _) => ShowFromTray());
+        _trayToggle = new Forms.ToolStripMenuItem("Включить", null, async (_, _) => await ToggleAsync());
+        menu.Items.Add(_trayToggle);
+        var strategiesMenu = new Forms.ToolStripMenuItem("Стратегия");
+        menu.Items.Add(strategiesMenu);
+        menu.Items.Add("Проверить связь", null, async (_, _) =>
+        {
+            var r = await CheckConnectionAsync();
+            if (r != null)
+                _tray?.ShowBalloonTip(4000, "DreddZapret", ConnText.Text, r.AllWork ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
+        });
+        menu.Items.Add("Очистить кэш Discord", null, async (_, _) => { ShowFromTray(); await ClearDiscordCacheAsync(); });
+        menu.Opening += (_, _) =>
+        {
+            // список строим при каждом открытии — так он всегда свежий
+            strategiesMenu.DropDownItems.Clear();
+            var current = RunningStrategy() ?? SelectedStrategy;
+            foreach (var name in Strategies.List())
+            {
+                var score = _cfg.Scores.GetValueOrDefault(name);
+                var mark = score == null ? "" : score.StartFailed ? "   — не запускается"
+                         : score.Total - score.Ok <= 1 ? $"   ✓ {score.AvgMs:0} мс" : "   ✗";
+                var item = new Forms.ToolStripMenuItem(name + mark) { Checked = name == current, Enabled = !_busy };
+                item.Click += async (_, _) => await SelectStrategyFromTrayAsync(name);
+                strategiesMenu.DropDownItems.Add(item);
+            }
+        };
+        if (!string.IsNullOrEmpty(AppInfo.DonateUrl))
+            menu.Items.Add("☕ Поддержать автора", null, (_, _) => OpenUrl(AppInfo.DonateUrl));
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add("Выход", null, async (_, _) => await ExitAsync());
+
+        _tray = new Forms.NotifyIcon
+        {
+            Icon = _iconOff,
+            Text = "DreddZapret",
+            Visible = true,
+            ContextMenuStrip = menu,
+        };
+        _tray.MouseClick += (_, a) => { if (a.Button == Forms.MouseButtons.Left) ShowFromTray(); };
+        _tray.BalloonTipClicked += (_, _) => ShowFromTray();
+    }
+
+    /// <summary>
+    /// Иконка трея из иконки приложения: цветная с зелёной точкой — работает, серая — выключено.
+    /// </summary>
+    private static System.Drawing.Icon MakeTrayIcon(bool on)
+    {
+        using var src = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!)
+                        ?? System.Drawing.SystemIcons.Application;
+        using var bmp = new Bitmap(32, 32);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            g.Clear(System.Drawing.Color.Transparent);
+            if (on)
+            {
+                g.DrawIcon(src, new Rectangle(0, 0, 32, 32));
+                using var ring = new SolidBrush(System.Drawing.Color.FromArgb(24, 22, 40));
+                using var dot = new SolidBrush(System.Drawing.Color.FromArgb(47, 208, 122));
+                g.FillEllipse(ring, 18, 18, 14, 14);
+                g.FillEllipse(dot, 20, 20, 10, 10);
+            }
+            else
+            {
+                // серый вариант: та же иконка через матрицу обесцвечивания
+                using var srcBmp = src.ToBitmap();
+                var gray = new System.Drawing.Imaging.ColorMatrix(new[]
+                {
+                    new[] { .3f, .3f, .3f, 0, 0 },
+                    new[] { .59f, .59f, .59f, 0, 0 },
+                    new[] { .11f, .11f, .11f, 0, 0 },
+                    new[] { 0f, 0, 0, .85f, 0 },
+                    new[] { 0f, 0, 0, 0, 1 },
+                });
+                using var attrs = new System.Drawing.Imaging.ImageAttributes();
+                attrs.SetColorMatrix(gray);
+                g.DrawImage(srcBmp, new Rectangle(0, 0, 32, 32), 0, 0, srcBmp.Width, srcBmp.Height, GraphicsUnit.Pixel, attrs);
+            }
+        }
+        return System.Drawing.Icon.FromHandle(bmp.GetHicon());
+    }
+
+    private async Task SelectStrategyFromTrayAsync(string name)
+    {
+        if (_busy) return;
+        var items = StrategyBox.ItemsSource as IEnumerable<StrategyItem>;
+        var item = items?.FirstOrDefault(i => i.Name == name);
+        if (item == null) return;
+        _loading = true; StrategyBox.SelectedItem = item; _loading = false;
+        _cfg.Strategy = name; _cfg.Save();
+        Log($"Стратегия из трея: {name}");
+        await StartAsync(); // выбрал в трее — значит, хочет, чтобы работало
+    }
+
+    private void ShowFromTray()
+    {
+        Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    private bool _hintShown;
+
+    private void OnClosing(object? sender, CancelEventArgs e)
+    {
+        if (_exiting) return;
+        e.Cancel = true;
+        Hide();
+        if (!_hintShown)
+        {
+            _hintShown = true;
+            _tray?.ShowBalloonTip(3000, "DreddZapret", "Я тут, в трее. Выход — через правый клик по иконке.", Forms.ToolTipIcon.None);
+        }
+    }
+
+    private async Task ExitAsync()
+    {
+        _autoPickCts?.Cancel();
+        // Обычный процесс гасим при выходе; служба продолжает работать сама.
+        if (ZapretRunner.GetState() == RunState.RunningProcess)
+            await ZapretRunner.StopAllAsync();
+        _exiting = true;
+        if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
+        Application.Current.Shutdown();
+    }
+}
+
+/// <summary>Элемент списка стратегий: имя + значок последней проверки.</summary>
+public sealed class StrategyItem
+{
+    public string Name { get; init; } = "";
+    public string Badge { get; init; } = "";
+    public MediaBrush? BadgeBrush { get; init; }
+    public override string ToString() => Name;
+
+    public static StrategyItem Create(string name, StrategyScore? s, FrameworkElement res)
+    {
+        if (s == null || s.Total == 0) return new StrategyItem { Name = name };
+        if (s.StartFailed)
+            return new StrategyItem { Name = name, Badge = "не запускается", BadgeBrush = (MediaBrush)res.FindResource("Muted") };
+        var works = s.Total > 0 && s.Total - s.Ok <= 1; // как и у плашек: максимум один сбой
+        var key = works ? "Ok" : "Bad";
+        var badge = works ? $"✓ {s.AvgMs:0} мс" : "✗ не работает";
+        return new StrategyItem { Name = name, Badge = badge, BadgeBrush = (MediaBrush)res.FindResource(key) };
+    }
+}
