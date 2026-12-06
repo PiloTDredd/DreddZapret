@@ -26,6 +26,15 @@ public sealed class AppConfig
     public bool WatchdogEnabled { get; set; } = true;
     public int WatchdogMinutes { get; set; } = 10;
 
+    /// <summary>Telegram через TG WS Proxy — включён пользователем.</summary>
+    public bool TelegramEnabled { get; set; }
+
+    /// <summary>Сколько раз уже показывали «я свернулся в трей» (показываем первые разы, потом не надоедаем).</summary>
+    public int TrayHintCount { get; set; }
+
+    /// <summary>Когда последний раз сами обновляли список IP (раз в неделю — тихо).</summary>
+    public DateTime IpsetUpdatedAt { get; set; }
+
     public Dictionary<string, StrategyScore> Scores { get; set; } = new();
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };

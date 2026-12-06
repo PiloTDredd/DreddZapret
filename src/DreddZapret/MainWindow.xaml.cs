@@ -50,7 +50,7 @@ public partial class MainWindow : Window
         _status = new Progress<string>(t => { if (_busy) StateText.Text = t; });
         Loaded += OnLoaded;
         Closing += OnClosing;
-        StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) Hide(); };
+        StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) HideToTray(); };
         _timer.Tick += (_, _) => RefreshState();
         _watchTimer.Interval = TimeSpan.FromMinutes(Math.Max(1, _cfg.WatchdogMinutes));
         _watchTimer.Tick += async (_, _) => await WatchdogTickAsync();
@@ -59,6 +59,16 @@ public partial class MainWindow : Window
         if (string.IsNullOrEmpty(AppInfo.GitHubUrl))
             GitHubBtn.Visibility = Visibility.Collapsed;
         SetupTray();
+        ListenForSecondInstance();
+    }
+
+    /// <summary>Повторный запуск exe не ругается «уже запущен», а просто показывает это окно.</summary>
+    private void ListenForSecondInstance()
+    {
+#if !UITEST
+        var ev = new EventWaitHandle(false, EventResetMode.AutoReset, App.ShowEventName);
+        ThreadPool.RegisterWaitForSingleObject(ev, (_, _) => Dispatcher.BeginInvoke(ShowFromTray), null, -1, false);
+#endif
     }
 
     // =============== Инициализация ===============
@@ -93,6 +103,12 @@ public partial class MainWindow : Window
             _ = CheckUpdatesAsync(silent: true);
 
         _ = RunDiagnosticsAsync(userAsked: false);
+        _ = EnsureTelegramAsync();
+        _ = AutoUpdateIpsetAsync();
+#if !UITEST
+        try { AppShell.EnsureStartMenuLink(); }
+        catch (Exception ex) { Log("Не удалось создать ярлык в «Пуске»: " + ex.Message); }
+#endif
 #if UITEST
         if (Demo) await CheckConnectionAsync();
         if (Environment.GetEnvironmentVariable("ZD_DEMO_SITE") is { Length: > 0 } demoSite)
@@ -131,6 +147,7 @@ public partial class MainWindow : Window
             WatchSwitch.IsChecked = _cfg.WatchdogEnabled;
         }
         finally { _loading = false; }
+        RefreshTg();
         RefreshState(force: true);
     }
 
@@ -242,7 +259,7 @@ public partial class MainWindow : Window
     {
         _busy = busy;
         foreach (var c in new Control[] { PowerBtn, StrategyBox, AutoPickBtn, ServiceSwitch, LaunchSwitch,
-                     GameBox, YtBox, IpsetBox, CheckUpdBtn, IpsetUpdBtn, RemoveBtn, UpdateNowBtn, AppUpdateNowBtn, FromFileBtn, CheckConnBtn, DiagBtn, SiteCheckBtn, SiteAddBtn, DiscordCacheBtn })
+                     GameBox, YtBox, IpsetBox, CheckUpdBtn, IpsetUpdBtn, RemoveBtn, UpdateNowBtn, AppUpdateNowBtn, FromFileBtn, CheckConnBtn, DiagBtn, SiteCheckBtn, SiteAddBtn, DiscordCacheBtn, TgSwitch, TgConnectBtn, UninstallBtn })
             c.IsEnabled = !busy;
         if (busy)
         {
@@ -778,6 +795,155 @@ public partial class MainWindow : Window
         await RestartIfRunningAsync();
     }
 
+    // =============== Telegram (TG WS Proxy) ===============
+
+    private void RefreshTg()
+    {
+        var installed = TelegramProxy.Installed;
+        var running = installed && TelegramProxy.IsRunning();
+        var wasLoading = _loading;
+        _loading = true;
+        TgSwitch.IsChecked = _cfg.TelegramEnabled;
+        _loading = wasLoading;
+
+        TgButtons.Visibility = _cfg.TelegramEnabled && installed ? Visibility.Visible : Visibility.Collapsed;
+        if (!_cfg.TelegramEnabled)
+        {
+            TgStatus.Text = installed ? "Выключено" : "Скачаю TG WS Proxy (≈21 МБ) и подключу Telegram";
+            TgStatus.Foreground = (MediaBrush)FindResource("Muted");
+        }
+        else if (running)
+        {
+            TgStatus.Text = $"Работает · {TelegramProxy.Address()} · TG WS Proxy {TelegramProxy.LocalVersion()}";
+            TgStatus.Foreground = (MediaBrush)FindResource("Ok");
+        }
+        else
+        {
+            TgStatus.Text = TelegramProxy.ForeignRunning()
+                ? "Запущен другой TG WS Proxy — закрой его, чтобы управлять отсюда"
+                : "Не запущен — выключи и включи переключатель";
+            TgStatus.Foreground = (MediaBrush)FindResource("Warn");
+        }
+    }
+
+    /// <summary>При запуске программы: включённый Telegram должен работать.</summary>
+    private async Task EnsureTelegramAsync()
+    {
+        if (!_cfg.TelegramEnabled || !TelegramProxy.Installed) { RefreshTg(); return; }
+        try
+        {
+            if (!TelegramProxy.IsRunning() && !TelegramProxy.ForeignRunning())
+            {
+                await TelegramProxy.StartAsync();
+                Log("TG WS Proxy запущен");
+            }
+        }
+        catch (Exception ex) { Log("Telegram: " + ex.Message); }
+        RefreshTg();
+    }
+
+    private async void TgSwitch_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        if (TgSwitch.IsChecked == true) await EnableTelegramAsync();
+        else await DisableTelegramAsync();
+        RefreshTg();
+    }
+
+    private async Task EnableTelegramAsync()
+    {
+        if (TelegramProxy.ForeignRunning())
+        {
+            MessageBox.Show(this,
+                "У тебя уже запущен TG WS Proxy, скачанный отдельно, — значит, Telegram уже ускорен.\n\n" +
+                "Если хочешь управлять им отсюда — закрой тот (правый клик по его значку в трее → «Выход») и включи переключатель ещё раз.",
+                "Telegram", MessageBoxButton.OK, MessageBoxImage.Information);
+            TgSwitch.IsChecked = false;
+            return;
+        }
+
+        if (!TelegramProxy.Installed && MessageBox.Show(this,
+                "Скачаю TG WS Proxy с GitHub (Flowseal/tg-ws-proxy, ≈21 МБ) — это бесплатный прокси с открытым кодом от автора zapret-discord-youtube.\n\n" +
+                "Он поднимет на компьютере локальный прокси для Telegram Desktop и будет запускаться вместе с Windows. Сторонних серверов нет.\n\n" +
+                "Некоторые антивирусы по ошибке ругаются на него (так бывает с программами на Python) — если удалит, добавь папку «tgws» в исключения.\n\nСкачать и включить?",
+                "Telegram без VPN", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+        {
+            TgSwitch.IsChecked = false;
+            return;
+        }
+
+        var ok = await RunBusy("Включаю Telegram…", async () =>
+        {
+            if (!TelegramProxy.Installed) await TelegramProxy.InstallOrUpdateAsync(_log, _status);
+            await TelegramProxy.StartAsync();
+            TelegramProxy.SetAutostart(true);
+            Log($"Telegram: TG WS Proxy работает на {TelegramProxy.Address()}");
+        });
+        if (!ok) { TgSwitch.IsChecked = false; return; }
+
+        _cfg.TelegramEnabled = true;
+        _cfg.Save();
+        RefreshTg();
+        if (OpenTelegramLink())
+            MessageBox.Show(this,
+                "Открыл Telegram — нажми в нём «Подключить прокси» (или «Включить»).\n\n" +
+                "Это нужно один раз. Дальше прокси работает сам, в том числе после перезагрузки.\n\n" +
+                "Если Telegram не открылся — нажми «Скопировать ссылку», отправь её себе в «Избранное» и нажми на неё.",
+                "Telegram без VPN", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private async Task DisableTelegramAsync()
+    {
+        var ok = await RunBusy("Выключаю Telegram-прокси…", async () =>
+        {
+            await TelegramProxy.StopAsync();
+            TelegramProxy.SetAutostart(false);
+            Log("Telegram: TG WS Proxy остановлен");
+        });
+        if (!ok) { TgSwitch.IsChecked = true; return; }
+        _cfg.TelegramEnabled = false;
+        _cfg.Save();
+        MessageBox.Show(this,
+            "Прокси для Telegram выключен.\n\n" +
+            "Не забудь выключить его и в самом Telegram: Настройки → Продвинутые настройки → Тип соединения → «Без прокси». Иначе Telegram не подключится.",
+            "Telegram", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    /// <summary>Открыть tg://proxy — Telegram сам предложит добавить прокси. false — если ссылку открыть некому.</summary>
+    private bool OpenTelegramLink()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(TelegramProxy.Link()) { UseShellExecute = true });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log("Не удалось открыть Telegram: " + ex.Message);
+            CopyTelegramLink();
+            MessageBox.Show(this,
+                "Не нашёл Telegram Desktop на этом компьютере.\n\nСсылка на прокси скопирована — отправь её себе в «Избранное» в Telegram и нажми на неё.",
+                "Telegram", MessageBoxButton.OK, MessageBoxImage.Information);
+            return false;
+        }
+    }
+
+    private void CopyTelegramLink()
+    {
+        try { Clipboard.SetText(TelegramProxy.Link()); Log("Ссылка на прокси Telegram скопирована"); }
+        catch (Exception ex) { Log("Не удалось скопировать: " + ex.Message); }
+    }
+
+    private void TgConnect_Click(object sender, RoutedEventArgs e) => OpenTelegramLink();
+
+    private async void TgCopy_Click(object sender, RoutedEventArgs e)
+    {
+        CopyTelegramLink();
+        TgCopyBtn.Content = "Скопировано ✓";
+        await Task.Delay(2000);
+        TgCopyBtn.Content = "Скопировать ссылку";
+    }
+
     // =============== Кэш Discord ===============
 
     private async void DiscordCache_Click(object sender, RoutedEventArgs e) => await ClearDiscordCacheAsync();
@@ -897,6 +1063,7 @@ public partial class MainWindow : Window
                       $" · стратегия: {RunningStrategy() ?? SelectedStrategy ?? "—"}");
         sb.AppendLine($"Служба zapret: {(ZapretRunner.ServiceInstalled() ? "установлена (" + (ZapretRunner.InstalledServiceStrategy() ?? "?") + ")" : "нет")}");
         var gf = ZapretSettings.ReadGameFilter();
+        sb.AppendLine($"Telegram: {(_cfg.TelegramEnabled ? (TelegramProxy.IsRunning() ? "TG WS Proxy работает " + TelegramProxy.LocalVersion() : "включён, но не запущен") : "выкл")}");
         sb.AppendLine($"Настройки: игры={gf.Mode} · YouTube WS={ZapretSettings.ReadYoutubeWs()} · IPSet={ZapretSettings.ReadIpset()} · сторож={(_cfg.WatchdogEnabled ? "вкл" : "выкл")}");
 
         sb.AppendLine();
@@ -979,6 +1146,22 @@ public partial class MainWindow : Window
         {
             if (!silent) Log("Не удалось проверить обновления zapret: " + ex.Message);
         }
+
+        // 3) TG WS Proxy — обновляем тихо: он маленький, а старые версии чаще ломаются
+        if (TelegramProxy.Installed && _cfg.TelegramEnabled && !_busy)
+        {
+            try
+            {
+                var latest = await TelegramProxy.LatestVersionAsync();
+                if (latest != null && Updater.IsNewer(latest, TelegramProxy.LocalVersion()))
+                {
+                    await TelegramProxy.InstallOrUpdateAsync(_log, null);
+                    RefreshTg();
+                }
+                else if (!silent) Log($"TG WS Proxy {TelegramProxy.LocalVersion()} — последняя версия");
+            }
+            catch (Exception ex) { Log("Не удалось обновить TG WS Proxy: " + ex.Message); }
+        }
     }
 
     private async void AppUpdateNow_Click(object sender, RoutedEventArgs e)
@@ -1021,11 +1204,35 @@ public partial class MainWindow : Window
         if (prevState != RunState.Stopped || hadService) await StartAsync();
     }
 
+    /// <summary>Раз в неделю тихо освежаем список IP (Discord, Cloudflare…) — адреса у сервисов меняются.</summary>
+    private async Task AutoUpdateIpsetAsync()
+    {
+        if (!Paths.CoreInstalled || ZapretSettings.ReadIpset() != "loaded") return;
+        if (DateTime.Now - _cfg.IpsetUpdatedAt < TimeSpan.FromDays(7)) return;
+        await Task.Delay(TimeSpan.FromSeconds(20)); // не мешаем запуску и первой проверке связи
+        if (_busy) return;
+        var file = System.IO.Path.Combine(Paths.ListsDir, "ipset-all.txt");
+        try
+        {
+            var before = System.IO.File.Exists(file) ? await System.IO.File.ReadAllTextAsync(file) : "";
+            await Updater.UpdateIpsetAsync();
+            _cfg.IpsetUpdatedAt = DateTime.Now;
+            _cfg.Save();
+            if (await System.IO.File.ReadAllTextAsync(file) == before) return;
+            Log("Список IP обновлён автоматически");
+            // winws читает списки при старте — подхватим, но только когда ничего не происходит
+            if (!_busy && ZapretRunner.GetState() != RunState.Stopped) await StartAsync();
+        }
+        catch (Exception ex) { Log("Не удалось обновить список IP: " + ex.Message); }
+    }
+
     private async void UpdateIpset_Click(object sender, RoutedEventArgs e)
     {
         await RunBusy("Обновляю списки IP…", async () =>
         {
             await Updater.UpdateIpsetAsync();
+            _cfg.IpsetUpdatedAt = DateTime.Now;
+            _cfg.Save();
             Log("ipset-all.txt обновлён");
         });
         _loading = true;
@@ -1050,6 +1257,54 @@ public partial class MainWindow : Window
     {
         ZapretSettings.EnsureUserLists();
         Process.Start(new ProcessStartInfo("explorer.exe", $"\"{Paths.ListsDir}\"") { UseShellExecute = true });
+    }
+
+    private void DesktopLink_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            AppShell.CreateDesktopLink();
+            Log("Ярлык на рабочем столе создан");
+            DesktopLinkBtn.Content = "Готово ✓";
+        }
+        catch (Exception ex) { Log("Не удалось создать ярлык: " + ex.Message); }
+    }
+
+    private async void Uninstall_Click(object sender, RoutedEventArgs e)
+    {
+        var files = AppShell.UninstallItems()
+            .Where(p => System.IO.File.Exists(p) || System.IO.Directory.Exists(p))
+            .Select(p => "• " + System.IO.Path.GetFileName(p.TrimEnd('\\')) + (System.IO.Directory.Exists(p) ? "\\" : ""));
+        if (MessageBox.Show(this,
+                "Удалить DreddZapret полностью?\n\n" +
+                "• остановлю обход, удалю службы zapret и WinDivert\n" +
+                "• выключу и удалю Telegram-прокси и автозапуск\n" +
+                "• уберу ярлыки\n" +
+                $"• удалю из папки {Paths.AppDir.TrimEnd('\\')}:\n   " + string.Join("\n   ", files) + "\n\n" +
+                "Другие файлы в этой папке не трону. Отменить удаление будет нельзя.",
+                "Удалить программу", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+
+        var ok = await RunBusy("Удаляю DreddZapret…", () => AppShell.UninstallAsync(_log));
+        if (!ok) return;
+        MessageBox.Show(this,
+            "Готово, DreddZapret удалён. Файлы исчезнут через пару секунд после закрытия этого окна.\n\n" +
+            (_cfg.TelegramEnabled ? "Если в Telegram был включён прокси — выключи его: Настройки → Продвинутые настройки → Тип соединения → «Без прокси».\n\n" : "") +
+            "Спасибо, что пользовался 🙌",
+            "DreddZapret", MessageBoxButton.OK, MessageBoxImage.Information);
+        _exiting = true;
+        if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
+        Application.Current.Shutdown();
+    }
+
+    private async void VirusTotal_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var hash = await Updater.Sha256Async(Environment.ProcessPath!);
+            OpenUrl("https://www.virustotal.com/gui/file/" + hash);
+        }
+        catch (Exception ex) { Log("Не удалось посчитать контрольную сумму: " + ex.Message); }
     }
 
     private void Donate_Click(object sender, RoutedEventArgs e) => OpenUrl(AppInfo.DonateUrl);
@@ -1192,12 +1447,24 @@ public partial class MainWindow : Window
     {
         if (_exiting) return;
         e.Cancel = true;
+        HideToTray();
+    }
+
+    /// <summary>
+    /// Прячемся в трей и объясняем, где искать: «иконки нет» — самый частый вопрос.
+    /// Первые несколько раз — каждый сеанс, потом не надоедаем.
+    /// </summary>
+    private void HideToTray()
+    {
         Hide();
-        if (!_hintShown)
-        {
-            _hintShown = true;
-            _tray?.ShowBalloonTip(3000, "DreddZapret", "Я тут, в трее. Выход — через правый клик по иконке.", Forms.ToolTipIcon.None);
-        }
+        if (_hintShown || _cfg.TrayHintCount >= 3) return;
+        _hintShown = true;
+        _cfg.TrayHintCount++;
+        _cfg.Save();
+        _tray?.ShowBalloonTip(6000, "DreddZapret работает в трее",
+            "Значок — справа внизу, у часов. Не видно? Нажми стрелку ^ рядом с часами.\n" +
+            "Открыть снова — клик по значку или ярлык DreddZapret в «Пуске». Выход — правый клик → «Выход».",
+            Forms.ToolTipIcon.Info);
     }
 
     private async Task ExitAsync()

@@ -13,6 +13,9 @@ public partial class App : Application
     /// <summary>Запуск после самообновления: показать «обновлено до …».</summary>
     public static bool JustUpdated { get; private set; }
 
+    /// <summary>Второй запуск сигналит первому через это событие — тот показывает окно.</summary>
+    public const string ShowEventName = "DreddZapret.ShowWindow";
+
     protected override void OnStartup(StartupEventArgs e)
     {
         // --after-update <pid>: старая версия ещё закрывается — дождёмся её, иначе не отпустит мьютекс
@@ -36,7 +39,15 @@ public partial class App : Application
 #endif
         if (!first)
         {
-            MessageBox.Show("DreddZapret уже запущен — ищи иконку в трее.", "DreddZapret");
+            try
+            {
+                using var ev = EventWaitHandle.OpenExisting(ShowEventName);
+                ev.Set(); // уже запущенная копия покажет своё окно
+            }
+            catch
+            {
+                MessageBox.Show("DreddZapret уже запущен — ищи иконку в трее (справа внизу, у часов).", "DreddZapret");
+            }
             Shutdown();
             return;
         }

@@ -12,7 +12,7 @@
     <ApplicationIcon>Assets/app.ico</ApplicationIcon>
     <AssemblyName>DreddZapret</AssemblyName>
     <RootNamespace>DreddZapret</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Authors>PiloTDredd</Authors>
     <Copyright>© PiloTDredd</Copyright>
     <Product>DreddZapret</Product>

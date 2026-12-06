@@ -200,6 +200,53 @@ public static class Updater
         }
     }
 
+    /// <summary>Файл из последнего релиза репозитория: версия, ссылка, sha256 (если GitHub его отдал), размер.</summary>
+    public static async Task<(string Version, string Url, string? Sha256, long Size)> GetLatestAssetAsync(string repo, string assetName)
+    {
+        var json = await GetStringAsync($"https://api.github.com/repos/{repo}/releases/latest", 10);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        var tag = (root.GetProperty("tag_name").GetString() ?? "").TrimStart('v', 'V');
+        foreach (var a in root.GetProperty("assets").EnumerateArray())
+        {
+            if (!string.Equals(a.GetProperty("name").GetString(), assetName, StringComparison.OrdinalIgnoreCase)) continue;
+            string? sha = null;
+            if (a.TryGetProperty("digest", out var dg) && dg.ValueKind == JsonValueKind.String &&
+                dg.GetString() is { } d && d.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                sha = d[7..].ToLowerInvariant();
+            return (tag, a.GetProperty("browser_download_url").GetString() ?? "", sha,
+                    a.TryGetProperty("size", out var sz) ? sz.GetInt64() : 0);
+        }
+        throw new Exception($"В релизе {repo} {tag} нет файла {assetName}");
+    }
+
+    /// <summary>Скачать файл и сверить размер и SHA-256 (если известны). При несовпадении файл удаляется.</summary>
+    public static async Task DownloadVerifiedAsync(string url, string path, string? sha256, long size, IProgress<string>? status)
+    {
+        await DownloadAsync(url, path, status);
+        if (size > 0 && new FileInfo(path).Length != size)
+        {
+            File.Delete(path);
+            throw new IOException("Файл скачался не полностью");
+        }
+        if (sha256 == null) return;
+        string hash;
+        await using (var fs = File.OpenRead(path))
+            hash = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(fs)).ToLowerInvariant();
+        if (hash != sha256)
+        {
+            File.Delete(path);
+            throw new IOException("Контрольная сумма не совпала — файл не установлен");
+        }
+    }
+
+    /// <summary>SHA-256 файла в нижнем регистре (для ссылки на VirusTotal).</summary>
+    public static async Task<string> Sha256Async(string path)
+    {
+        await using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(fs)).ToLowerInvariant();
+    }
+
     /// <summary>Скачивание с прогрессом. Обрывает загрузку, только если данные не идут 30 секунд.</summary>
     private static async Task DownloadAsync(string url, string path, IProgress<string>? status)
     {

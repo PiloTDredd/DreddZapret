@@ -195,6 +195,31 @@
           </StackPanel>
         </Border>
 
+        <!-- Telegram -->
+        <Border Style="{StaticResource CardBorder}">
+          <StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+              <TextBlock Style="{StaticResource Label}" Margin="0" Text="TELEGRAM"/>
+              <Label Style="{StaticResource Help}"
+                     ToolTip="Telegram Desktop грузится медленно или висит на «Соединение…»? Включи — и он заработает без VPN.&#x0a;&#x0a;Как это работает: на компьютере запускается маленький прокси TG WS Proxy (от того же Flowseal, открытый код). Telegram подключается к нему, а он передаёт трафик через WebSocket. Данные остаются зашифрованными, сторонних серверов нет.&#x0a;&#x0a;Только для Telegram на этом компьютере."/>
+            </StackPanel>
+            <CheckBox x:Name="TgSwitch" Style="{StaticResource Switch}" Click="TgSwitch_Click">
+              <StackPanel>
+                <TextBlock Text="Telegram без VPN"/>
+                <TextBlock x:Name="TgStatus" Style="{StaticResource Label}" Margin="0,2,0,0" TextWrapping="Wrap"
+                           Text="Скачаю TG WS Proxy (≈21 МБ) и подключу Telegram"/>
+              </StackPanel>
+            </CheckBox>
+            <WrapPanel x:Name="TgButtons" Margin="0,12,0,0" Visibility="Collapsed">
+              <Button x:Name="TgConnectBtn" Content="Подключить в Telegram" Margin="0,0,8,0" Click="TgConnect_Click"
+                      Style="{StaticResource AccentButton}"
+                      ToolTip="Откроет Telegram Desktop с готовым прокси — останется нажать «Подключить».&#x0a;Нужно сделать один раз."/>
+              <Button x:Name="TgCopyBtn" Content="Скопировать ссылку" Click="TgCopy_Click"
+                      ToolTip="Если Telegram не открылся сам: отправь эту ссылку себе в «Избранное» и нажми на неё."/>
+            </WrapPanel>
+          </StackPanel>
+        </Border>
+
         <!-- Мои сайты — спрятано в 1.0 (фокус на Discord и YouTube). Вернуть: убрать Visibility. -->
         <Border x:Name="SitesCard" Style="{StaticResource CardBorder}" Visibility="Collapsed">
           <StackPanel>
@@ -300,7 +325,11 @@
               <Button x:Name="DiscordCacheBtn" Content="Очистить кэш Discord" Margin="0,0,8,8" Click="DiscordCache_Click"
                       ToolTip="Закрыть Discord и удалить его кэш. Помогает, если Discord висит на «Checking for updates…» или бесконечной загрузке."/>
               <Button x:Name="RemoveBtn" Content="Удалить службы" Margin="0,0,8,8" Click="Remove_Click"
-                      ToolTip="Полностью остановить обход и удалить службы zapret и WinDivert. Пригодится перед удалением программы или при конфликте с другим обходом."/>
+                      ToolTip="Полностью остановить обход и удалить службы zapret и WinDivert. Пригодится при конфликте с другим обходом."/>
+              <Button x:Name="DesktopLinkBtn" Content="Ярлык на рабочий стол" Margin="0,0,8,8" Click="DesktopLink_Click"
+                      ToolTip="Положить ярлык DreddZapret на рабочий стол. В «Пуске» он уже есть — ищи по слову «Dredd»."/>
+              <Button x:Name="UninstallBtn" Content="Удалить программу" Margin="0,0,8,8" Click="Uninstall_Click"
+                      ToolTip="Удалить DreddZapret полностью: службы, автозапуск, Telegram-прокси, ярлыки и файлы программы.&#x0a;Перед удалением покажу, что именно будет удалено."/>
             </WrapPanel>
           </StackPanel>
         </Border>
@@ -322,6 +351,11 @@
               Движок — <Hyperlink NavigateUri="https://github.com/Flowseal/zapret-discord-youtube"
                        RequestNavigate="Link_Navigate" Foreground="{StaticResource Accent}">Flowseal/zapret-discord-youtube</Hyperlink>.
             </TextBlock>
+            <TextBlock TextWrapping="Wrap" FontSize="12.5" Margin="0,10,0,0" Foreground="{StaticResource Muted}" LineHeight="19">
+              <Run Text="✓" Foreground="{StaticResource Ok}" FontWeight="Bold"/> Бесплатно навсегда — без подписок, пробных периодов и рекламы<LineBreak/>
+              <Run Text="✓" Foreground="{StaticResource Ok}" FontWeight="Bold"/> Открытый код, exe собирается на GitHub из исходников<LineBreak/>
+              <Run Text="✓" Foreground="{StaticResource Ok}" FontWeight="Bold"/> Это не VPN: трафик никуда не уходит, всё работает на твоём ПК
+            </TextBlock>
             <WrapPanel Margin="0,14,0,0">
               <Button x:Name="DonateBtn" Style="{StaticResource CoffeeButton}" Margin="0,0,8,0" Click="Donate_Click">
                 <StackPanel Orientation="Horizontal">
@@ -329,10 +363,12 @@
                   <TextBlock Text="Поддержать" Foreground="White" FontWeight="SemiBold" FontSize="13"/>
                 </StackPanel>
               </Button>
-              <Button x:Name="GitHubBtn" Content="GitHub" Click="GitHub_Click"/>
+              <Button x:Name="GitHubBtn" Content="GitHub" Margin="0,0,8,0" Click="GitHub_Click"/>
+              <Button x:Name="VirusTotalBtn" Content="Проверка на вирусы" Click="VirusTotal_Click"
+                      ToolTip="Открыть результат проверки этого самого exe на VirusTotal (≈70 антивирусов).&#x0a;Ссылка строится по контрольной сумме файла, так что видно ровно твою копию."/>
             </WrapPanel>
             <TextBlock Style="{StaticResource Label}" Margin="0,10,0,0" FontSize="11" TextWrapping="Wrap">
-              Программа бесплатная. Если она тебе помогла — можно закинуть на развитие <Run Text="♥" Foreground="#FF4F7B" FontSize="12"/>
+              Помогла программа — можно закинуть на развитие <Run Text="♥" Foreground="#FF4F7B" FontSize="12"/>
             </TextBlock>
           </StackPanel>
         </Border>
@@ -361,6 +397,8 @@
 
         <TextBlock Margin="0,14,0,0" Style="{StaticResource Label}" TextWrapping="Wrap" TextAlignment="Center"
                    Text="Пока идёт проверка, интернет может на секунду «моргать» — это нормально."/>
+        <TextBlock Margin="0,6,0,0" Style="{StaticResource Label}" TextWrapping="Wrap" TextAlignment="Center"
+                   Text="Бесплатно навсегда · открытый код · не VPN"/>
 
         <CheckBox x:Name="WizServiceSwitch" Style="{StaticResource Switch}" Margin="4,16,4,0" IsChecked="True">
           <StackPanel>
