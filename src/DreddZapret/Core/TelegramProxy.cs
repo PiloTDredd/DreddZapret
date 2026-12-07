@@ -102,8 +102,13 @@ public static class TelegramProxy
         cfg["language"] ??= "ru";
 
         File.WriteAllText(ConfigFile, cfg.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        var marker = Path.Combine(DataDir, ".first_run_done_mtproto");
-        if (!File.Exists(marker)) File.WriteAllText(marker, "");
+        // свои разовые окна tg-ws-proxy не показывает, если есть маркеры: инструкция первого запуска
+        // и предупреждение про IPv6 (про IPv6 честно говорит наша диагностика)
+        foreach (var name in new[] { ".first_run_done_mtproto", ".ipv6_warned" })
+        {
+            var marker = Path.Combine(DataDir, name);
+            if (!File.Exists(marker)) File.WriteAllText(marker, "");
+        }
     }
 
     private static (string Host, int Port, string Secret) ReadConfig()

@@ -1036,6 +1036,60 @@ public partial class MainWindow : Window
         return Task.CompletedTask;
     }
 
+    // =============== IPv6 ===============
+
+    private Ipv6State _ipv6 = Ipv6State.Off;
+
+    private IEnumerable<Issue> Ipv6Issues()
+    {
+        const string fixHint = " Его можно выключить — интернет продолжит работать по IPv4, вернуть можно в блоке «DNS».";
+        Issue Make(IssueLevel level, string title, string hint) => new()
+        {
+            Id = "ipv6", Level = level, Title = title, Hint = hint + fixHint,
+            FixLabel = "Выключить IPv6", Fix = DisableIpv6CoreAsync,
+        };
+
+        if (_ipv6 == Ipv6State.Broken)
+            yield return Make(IssueLevel.Warning, "IPv6 включён, но не работает",
+                "Сайты могут долго открываться, а проверка связи — ошибаться.");
+        else if (_ipv6 == Ipv6State.Works && _cfg.DnsMode == DnsMode.Ai)
+            yield return Make(IssueLevel.Warning, "IPv6 мешает «Перевалу»",
+                "У «Перевала» нет IPv6: нейросети могут пойти мимо него и написать «недоступно в вашей стране».");
+        else if (_ipv6 == Ipv6State.Works && _lastCheck is { Strategy.Length: > 0 } c && !c.AllWork)
+            yield return Make(IssueLevel.Warning, "Включён IPv6",
+                "Если Discord или YouTube не работают ни на одной стратегии — дело может быть в нём: часть трафика идёт по IPv6 мимо обхода.");
+    }
+
+    private async Task DisableIpv6CoreAsync()
+    {
+        var names = await Ipv6.DisableAsync();
+        _cfg.Ipv6DisabledAdapters = _cfg.Ipv6DisabledAdapters.Union(names, StringComparer.OrdinalIgnoreCase).ToList();
+        _cfg.Save();
+        _ipv6 = Ipv6State.Off;
+        Log("IPv6 выключен: " + string.Join(", ", names));
+        Dispatcher.Invoke(RefreshIpv6Ui);
+    }
+
+    private async void Ipv6Enable_Click(object sender, RoutedEventArgs e)
+    {
+        await RunBusy("Включаю IPv6…", async () =>
+        {
+            await Ipv6.EnableAsync(_cfg.Ipv6DisabledAdapters);
+            Log("IPv6 включён обратно: " + string.Join(", ", _cfg.Ipv6DisabledAdapters));
+            _cfg.Ipv6DisabledAdapters = new();
+            _cfg.Save();
+        });
+        RefreshIpv6Ui();
+        await RunDiagnosticsAsync(userAsked: false);
+    }
+
+    private void RefreshIpv6Ui()
+    {
+        var off = _cfg.Ipv6DisabledAdapters;
+        Ipv6Panel.Visibility = off.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        Ipv6Status.Text = $"IPv6 выключен DreddZapret ({string.Join(", ", off)}) — интернет работает по IPv4.";
+    }
+
     // =============== DNS ===============
 
     private DnsCheck? _dnsCheck;
@@ -1273,6 +1327,9 @@ public partial class MainWindow : Window
         await CheckDnsAsync();
         _issues.AddRange(CoreIssues());
         _issues.AddRange(DnsIssues());
+        try { _ipv6 = await Ipv6.CheckAsync(); } catch { _ipv6 = Ipv6State.Off; }
+        _issues.AddRange(Ipv6Issues());
+        RefreshIpv6Ui();
         _issues = _issues.OrderByDescending(i => i.Level).ToList();
 
         DiagList.ItemsSource = _issues.Select(i => new IssueView
@@ -1359,6 +1416,8 @@ public partial class MainWindow : Window
         }
         else sb.AppendLine("Проверка связи: не проводилась");
         sb.AppendLine("DNS: " + DnsSummary());
+        sb.AppendLine("IPv6: " + _ipv6 switch { Ipv6State.Works => "работает", Ipv6State.Broken => "есть адрес, но не работает", _ => "нет" } +
+                      (_cfg.Ipv6DisabledAdapters.Count > 0 ? " (выключен DreddZapret)" : ""));
 
         sb.AppendLine();
         sb.AppendLine(_issues.Count == 0 ? "Диагностика: проблем нет" : "Диагностика:");

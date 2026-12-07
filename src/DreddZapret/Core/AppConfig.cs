@@ -40,6 +40,9 @@ public sealed class AppConfig
     public string? DnsServer { get; set; }
     public List<AdapterDnsBackup> DnsBackup { get; set; } = new();
 
+    /// <summary>Адаптеры, на которых IPv6 выключили мы (чтобы включить обратно).</summary>
+    public List<string> Ipv6DisabledAdapters { get; set; } = new();
+
     public Dictionary<string, StrategyScore> Scores { get; set; } = new();
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };

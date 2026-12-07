@@ -246,6 +246,12 @@
                            Text="Через бесплатный DNS «Перевал» · pereval.top"/>
               </StackPanel>
             </CheckBox>
+            <DockPanel x:Name="Ipv6Panel" Margin="0,12,0,0" Visibility="Collapsed">
+              <Button DockPanel.Dock="Right" Content="Включить IPv6" Margin="8,0,0,0" Click="Ipv6Enable_Click"
+                      ToolTip="Верну IPv6 на адаптерах, где его выключил DreddZapret."/>
+              <TextBlock x:Name="Ipv6Status" Style="{StaticResource Label}" TextWrapping="Wrap" VerticalAlignment="Center"
+                         Text="IPv6 выключен DreddZapret — интернет работает по IPv4."/>
+            </DockPanel>
           </StackPanel>
         </Border>
 

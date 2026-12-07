@@ -249,7 +249,7 @@ public static class DnsFix
     // ================= Включение / откат =================
 
     /// <summary>Адаптеры, через которые реально ходит интернет (есть шлюз), без VPN и виртуальных.</summary>
-    private static List<NetworkInterface> InternetAdapters() =>
+    internal static List<NetworkInterface> InternetAdapters() =>
         NetworkInterface.GetAllNetworkInterfaces()
             .Where(n => n.OperationalStatus == OperationalStatus.Up
                         && n.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
@@ -341,7 +341,7 @@ public static class DnsFix
         catch { return false; }
     }
 
-    private static async Task RunPowerShellAsync(string script)
+    internal static async Task RunPowerShellAsync(string script)
     {
         var psi = new ProcessStartInfo("powershell.exe")
         {
