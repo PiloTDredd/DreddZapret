@@ -189,13 +189,7 @@ public static class Diagnostics
               "SmartByte конфликтует с zapret. Удали или отключи его в services.msc.");
 
         // --- Файлы и путь
-        if (Paths.CoreInstalled && !Directory.EnumerateFiles(Paths.BinDir, "*.sys").Any())
-            list.Add(new Issue
-            {
-                Id = "nosys", Level = IssueLevel.Error,
-                Title = "Не найден драйвер WinDivert64.sys",
-                Hint = "Скорее всего, его удалил антивирус. Добавь папку программы в исключения и переустанови zapret (кнопка «Из архива…» или «Проверить обновления»).",
-            });
+        // целостность файлов zapret (антивирус) — CoreIntegrity, показывает MainWindow с кнопкой «Переустановить»
         if (Regex.IsMatch(Paths.AppDir, "[а-яА-ЯёЁ]"))
             list.Add(new Issue
             {

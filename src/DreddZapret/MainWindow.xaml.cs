@@ -283,7 +283,11 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             Log("Ошибка: " + ex.Message);
-            MessageBox.Show(this, ex.Message, "DreddZapret", MessageBoxButton.OK, MessageBoxImage.Warning);
+            // RunBusy ещё занят — диалог с переустановкой покажем, когда освободится
+            if (CoreIntegrity.LooksLikeAvDamage(ex) && CoreIntegrity.Damaged)
+                _ = Dispatcher.BeginInvoke(new Action(() => _ = OfferReinstallAsync()));
+            else
+                MessageBox.Show(this, ex.Message, "DreddZapret", MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
         }
         finally { SetBusy(false); }
@@ -489,6 +493,8 @@ public partial class MainWindow : Window
             {
                 best = null;
                 Log("Ни одна стратегия не прошла проверку.");
+                if (results.All(r => r.StartFailed) && CoreIntegrity.Damaged)
+                    _ = Dispatcher.BeginInvoke(new Action(() => _ = OfferReinstallAsync()));
             }
             else
             {
@@ -960,6 +966,76 @@ public partial class MainWindow : Window
         if (lines.Count > 0) Log("Готово — запусти Discord заново");
     }
 
+    // =============== Антивирус повредил zapret ===============
+
+    private IEnumerable<Issue> CoreIssues()
+    {
+        var problems = CoreIntegrity.Problems();
+        if (problems.Count == 0) yield break;
+        yield return new Issue
+        {
+            Id = "core-damaged", Level = IssueLevel.Error,
+            Title = "Антивирус повредил zapret",
+            Hint = "Не хватает: " + string.Join(", ", problems) + ". " + CoreIntegrity.ExclusionHint.Replace("\n", " "),
+            FixLabel = "Переустановить",
+            Fix = ReinstallCoreCoreAsync,
+        };
+    }
+
+    private bool _offeringReinstall;
+
+    /// <summary>Понятное окно вместо «не удалось прочитать команду winws» + переустановка в один клик.</summary>
+    private async Task OfferReinstallAsync()
+    {
+        if (_offeringReinstall || _busy) return;
+        var problems = CoreIntegrity.Problems();
+        if (problems.Count == 0) return;
+        _offeringReinstall = true;
+        try
+        {
+            if (MessageBox.Show(this,
+                    "Похоже, антивирус повредил zapret: не хватает " + string.Join(", ", problems) + ".\n\n" +
+                    "Антивирусы часто считают zapret «хакерской утилитой», хотя вирусов в нём нет (открытый код на GitHub).\n\n" +
+                    CoreIntegrity.ExclusionHint + "\n\nПереустановить zapret сейчас?",
+                    "Антивирус повредил zapret", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                return;
+            if (await RunBusy("Переустанавливаю zapret…", ReinstallCoreCoreAsync))
+                MessageBox.Show(this, "Готово, zapret переустановлен ✓", "DreddZapret", MessageBoxButton.OK, MessageBoxImage.Information);
+            await RunDiagnosticsAsync(userAsked: false);
+        }
+        finally { _offeringReinstall = false; }
+    }
+
+    /// <summary>Скачать zapret заново (пользовательские списки сохраняются) и проверить, что антивирус не съел его снова.</summary>
+    private async Task ReinstallCoreCoreAsync()
+    {
+        var wasOn = ZapretRunner.GetState() != RunState.Stopped;
+        var hadService = ZapretRunner.ServiceInstalled();
+        if (hadService) await ZapretRunner.RemoveServicesAsync();
+        else await ZapretRunner.StopAllAsync();
+
+        var rel = await Updater.GetLatestZapretAsync();
+        await Updater.InstallAsync(rel, _log, _status);
+        await Task.Delay(1500); // антивирус проверяет новые файлы не мгновенно
+        LoadAll();
+
+        var left = CoreIntegrity.Problems();
+        if (left.Count > 0)
+            throw new InvalidOperationException(
+                "Антивирус снова удалил файлы: " + string.Join(", ", left) + ".\n\n" + CoreIntegrity.ExclusionHint);
+        Log("zapret переустановлен, файлы целы");
+
+        ServiceSwitch.IsChecked = hadService;
+        if (wasOn || hadService) await StartCoreAfterReinstallAsync();
+    }
+
+    /// <summary>StartAsync сам вызывает RunBusy — а мы уже внутри него, поэтому запускаем после.</summary>
+    private Task StartCoreAfterReinstallAsync()
+    {
+        _ = Dispatcher.BeginInvoke(new Action(() => _ = StartAsync()));
+        return Task.CompletedTask;
+    }
+
     // =============== DNS ===============
 
     private DnsCheck? _dnsCheck;
@@ -1195,6 +1271,7 @@ public partial class MainWindow : Window
             : new List<Issue>();
 #endif
         await CheckDnsAsync();
+        _issues.AddRange(CoreIssues());
         _issues.AddRange(DnsIssues());
         _issues = _issues.OrderByDescending(i => i.Level).ToList();
 
