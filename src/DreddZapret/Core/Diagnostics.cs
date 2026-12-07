@@ -109,9 +109,27 @@ public static class Diagnostics
                     foreign.Add(Path.GetDirectoryName(Path.GetDirectoryName(path)) ?? path);
                 p.Dispose();
             }
+        // --- Другие оболочки (Zapret-Zen, UnblockPro, Zapret GUI…): иначе после «Остановить» они поднимут свой winws снова
+        var shells = OtherShells.Find();
+        if (shells.Count > 0)
+        {
+            var active = shells.Any(x => x.Running || x.Services.Count > 0);
+            var names = string.Join(", ", shells.Select(x => x.Name).Distinct().Take(3));
+            list.Add(new Issue
+            {
+                Id = "other-shell", Level = active ? IssueLevel.Error : IssueLevel.Warning,
+                Title = (active ? "Работает другая программа обхода: " : "Другая программа обхода в автозагрузке: ") + names,
+                Hint = "Две программы обхода мешают друг другу — оставь одну. Я закрою её и выключу её автозапуск, ничего не удаляя " +
+                       "(вернуть можно в Диспетчере задач → Автозагрузка или в её настройках).",
+                FixLabel = "Выключить",
+                Fix = () => Task.Run(() => OtherShells.Disable(shells)),
+            });
+        }
+        var shellRunning = shells.Any(x => x.Running);
+
         var svcPath = ZapretServiceImagePath();
         var foreignSvc = svcPath != null && !svcPath.Contains(ourBin, StringComparison.OrdinalIgnoreCase);
-        if (foreign.Count > 0 || foreignSvc)
+        if ((foreign.Count > 0 && !shellRunning) || foreignSvc)
             list.Add(new Issue
             {
                 Id = "foreign-zapret", Level = IssueLevel.Error,
