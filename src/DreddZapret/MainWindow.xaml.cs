@@ -1152,6 +1152,9 @@ public partial class MainWindow : Window
     private string DnsSummary(DohServer? server = null)
     {
         server ??= DnsFix.ServerByName(_cfg.DnsServer);
+#if UITEST
+        if (Demo) return "DNS в порядке — провайдер адреса не подменяет.";
+#endif
         if (_cfg.DnsMode != DnsMode.None && _dnsServerAlive == false)
             return $"DNS «{server?.Name}» не отвечает — сайты могут не открываться. Нажми «Вернуть как было».";
         if (_cfg.DnsMode == DnsMode.Ai)
@@ -1355,12 +1358,12 @@ public partial class MainWindow : Window
         if (Demo) _issues = Environment.GetEnvironmentVariable("ZD_DEMO_DIAG") == "1"
             ? new List<Issue>
             {
-                new() { Id = "goodbyedpi", Level = IssueLevel.Error, Title = "Запущен GoodbyeDPI",
-                        Hint = "Он конфликтует с zapret. Закрой его (и убери из автозагрузки).", FixLabel = "Закрыть", Fix = () => Task.CompletedTask },
-                new() { Id = "foreign-zapret", Level = IssueLevel.Error, Title = "Работает другая копия zapret",
-                        Hint = @"Папка: %USERPROFILE%\Desktop\zapret-discord-youtube-1.9.1. Две копии мешают друг другу — останови чужую.", FixLabel = "Остановить", Fix = () => Task.CompletedTask },
-                new() { Id = "proxy", Level = IssueLevel.Warning, Title = "Включён системный прокси",
-                        Hint = "127.0.0.1:8080. Если ты не пользуешься прокси — выключи его в Параметрах Windows → Сеть → Прокси." },
+                new() { Id = "dns-spoof", Level = IssueLevel.Error, Title = "Провайдер подменяет адреса: youtube.com, i.ytimg.com",
+                        Hint = "Из-за этого не поможет ни одна стратегия. Исправить — включить зашифрованный DNS.", FixLabel = "Исправить DNS", Fix = () => Task.CompletedTask },
+                new() { Id = "core-damaged", Level = IssueLevel.Error, Title = "Антивирус повредил zapret",
+                        Hint = "Не хватает: winws.exe, WinDivert64.sys. Добавь папку с DreddZapret в исключения антивируса.", FixLabel = "Переустановить", Fix = () => Task.CompletedTask },
+                new() { Id = "other-shell", Level = IssueLevel.Error, Title = "Работает другая программа обхода: Zapret-Zen",
+                        Hint = "Две программы обхода мешают друг другу — оставь одну. Я закрою её и выключу её автозапуск, ничего не удаляя.", FixLabel = "Выключить", Fix = () => Task.CompletedTask },
             }
             : new List<Issue>();
 #endif
