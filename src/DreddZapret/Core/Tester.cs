@@ -4,12 +4,15 @@ using System.Diagnostics;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace DreddZapret.Core;
 
-public sealed record TargetResult(string Name, string Group, bool Ok, double Ms);
+public sealed record TargetResult(string Name, string Group, bool Ok, double Ms, string? Error = null);
 
 public sealed record TestResult(string Strategy, TargetResult[] Targets, bool StartFailed = false)
 {
@@ -31,8 +34,7 @@ public sealed record TestResult(string Strategy, TargetResult[] Targets, bool St
 }
 
 /// <summary>
-/// Проверка связи и автоподбор. Тело ответа читается до 64 КБ, чтобы поймать блокировку
-/// «после 16–20 КБ», когда DPI пропускает только начало соединения.
+/// Проверка связи и автоподбор. Адреса — как в utils/targets.txt у Flowseal.
 /// </summary>
 public static class Tester
 {
@@ -44,12 +46,13 @@ public static class Tester
         ("Discord",         "https://discord.com",                Discord),
         ("Discord Gateway", "https://gateway.discord.gg",         Discord),
         ("Discord CDN",     "https://cdn.discordapp.com",         Discord),
+        ("Discord Updates", "https://updates.discord.com",        Discord),
         ("YouTube",         "https://www.youtube.com",            YouTube),
+        ("youtu.be",        "https://youtu.be",                   YouTube),
         ("YouTube Img",     "https://i.ytimg.com",                YouTube),
         ("GoogleVideo",     "https://redirector.googlevideo.com", YouTube),
     };
 
-    private const int BodyLimit = 64 * 1024;
     private static readonly TimeSpan PerTargetTimeout = TimeSpan.FromSeconds(6);
 
     public static async Task<List<TestResult>> RunAllAsync(
@@ -131,40 +134,81 @@ public static class Tester
 
     private static async Task<TargetResult[]> ProbeAsync((string Name, string Url, string Group)[] targets, CancellationToken ct)
     {
-        // новый handler на каждый прогон — без переиспользования соединений
-        using var handler = new SocketsHttpHandler
+        // Как Flowseal (utils/test zapret.ps1): мимо системного прокси, только заголовки (HEAD),
+        // отдельно TLS 1.2 и TLS 1.3. Адрес открылся, если хоть одна попытка получила ответ с любым HTTP-кодом.
+        // Тело не читаем: на YouTube это давало ложные «не работает» на всех стратегиях.
+        using var tls12 = NewHttp(SslProtocols.Tls12);
+        using var tls13 = NewHttp(SslProtocols.Tls13);
+
+        var tasks = targets.Select(async t =>
         {
+            var a = HeadAsync(tls13, t.Url, ct);
+            var b = HeadAsync(tls12, t.Url, ct);
+            var r = await Task.WhenAll(a, b);
+            var ok = r.Where(x => x.Error == null).Select(x => x.Ms).DefaultIfEmpty(-1).Min();
+            return ok >= 0
+                ? new TargetResult(t.Name, t.Group, true, ok)
+                // причину берём у TLS 1.2: TLS 1.3 на Windows 10 падает всегда, это не про блокировку
+                : new TargetResult(t.Name, t.Group, false, r.Max(x => x.Ms), r[1].Error);
+        }).ToArray();
+
+        return await Task.WhenAll(tasks);
+    }
+
+    private static HttpClient NewHttp(SslProtocols protocol)
+    {
+        // новый handler на каждый прогон — без переиспользования соединений
+        var handler = new SocketsHttpHandler
+        {
+            UseProxy = false,
             PooledConnectionLifetime = TimeSpan.Zero,
             AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.None,
             ConnectTimeout = PerTargetTimeout,
+            SslOptions = new SslClientAuthenticationOptions { EnabledSslProtocols = protocol },
         };
-        using var http = new HttpClient(handler) { Timeout = PerTargetTimeout };
+        var http = new HttpClient(handler, disposeHandler: true) { Timeout = PerTargetTimeout };
         http.DefaultRequestHeaders.UserAgent.ParseAdd(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36");
+        return http;
+    }
 
-        var tasks = targets.Select(async t =>
+    private static async Task<(double Ms, string? Error)> HeadAsync(HttpClient http, string url, CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        try
         {
-            var sw = Stopwatch.StartNew();
-            // Общий таймаут на всё: и заголовки, и чтение тела. HttpClient.Timeout с ResponseHeadersRead
-            // покрывает только заголовки — а DPI любит «подвесить» соединение посреди ответа.
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            limit.CancelAfter(PerTargetTimeout + TimeSpan.FromSeconds(2));
-            try
-            {
-                using var resp = await http.GetAsync(t.Url, HttpCompletionOption.ResponseHeadersRead, limit.Token);
-                await using var body = await resp.Content.ReadAsStreamAsync(limit.Token);
-                var buf = new byte[8192];
-                int total = 0, n;
-                while (total < BodyLimit && (n = await body.ReadAsync(buf, limit.Token)) > 0) total += n;
-                return new TargetResult(t.Name, t.Group, true, sw.Elapsed.TotalMilliseconds);
-            }
-            catch when (!ct.IsCancellationRequested)
-            {
-                return new TargetResult(t.Name, t.Group, false, sw.Elapsed.TotalMilliseconds);
-            }
-        }).ToArray();
+            using var req = new HttpRequestMessage(HttpMethod.Head, url);
+            using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+            return (sw.Elapsed.TotalMilliseconds, null);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            return (sw.Elapsed.TotalMilliseconds, Describe(ex));
+        }
+    }
 
-        return await Task.WhenAll(tasks);
+    /// <summary>Коротко, почему адрес не открылся — для подсказки у точек и будущей проверки DNS.</summary>
+    private static string Describe(Exception ex)
+    {
+        if (ex is HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError }) return "DNS";
+        if (ex is HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError }) return "TLS";
+        for (var e = ex; e != null; e = e.InnerException)
+        {
+            switch (e)
+            {
+                case SocketException { SocketErrorCode: SocketError.HostNotFound or SocketError.NoData }:
+                    return "DNS";
+                case AuthenticationException:
+                    return "TLS";
+                case SocketException { SocketErrorCode: SocketError.ConnectionReset }:
+                    return "сброс";
+                case SocketException { SocketErrorCode: SocketError.ConnectionRefused }:
+                    return "отказ";
+                case TimeoutException or TaskCanceledException:
+                    return "таймаут";
+            }
+        }
+        return "ошибка";
     }
 }

@@ -604,7 +604,7 @@ public partial class MainWindow : Window
                             $"проверено в {DateTime.Now:HH:mm}" +
                             (r.Ok > 0 ? $" · {r.AvgMs:0} мс" : "") +
                             (down.Count == 0 ? " · всё работает" : $" · не работает: {string.Join(", ", down)}");
-            ConnText.ToolTip = string.Join(Environment.NewLine, r.Targets.Select(t => $"{(t.Ok ? "✓" : "✗")}  {t.Name}" + (t.Ok ? $" — {t.Ms:0} мс" : "")));
+            ConnText.ToolTip = string.Join(Environment.NewLine, r.Targets.Select(t => $"{(t.Ok ? "✓" : "✗")}  {t.Name}" + (t.Ok ? $" — {t.Ms:0} мс" : t.Error != null ? $" — {t.Error}" : "")));
             if (VpnOn) ConnText.Text += " · включён VPN — результат неточный";
             else if (down.Count > 0 && running != null)
                 ConnText.Text += " — попробуй «Автоподбор»";
@@ -960,6 +960,211 @@ public partial class MainWindow : Window
         if (lines.Count > 0) Log("Готово — запусти Discord заново");
     }
 
+    // =============== DNS ===============
+
+    private DnsCheck? _dnsCheck;
+    private bool _dnsChecking;
+    /// <summary>Включённый нами DNS-сервер отвечает? (null — не проверяли)</summary>
+    private bool? _dnsServerAlive;
+
+    private void RefreshDnsUi()
+    {
+        var mode = _cfg.DnsMode;
+        var server = DnsFix.ServerByName(_cfg.DnsServer);
+        AiSwitch.IsChecked = mode == DnsMode.Ai;
+        DnsRevertBtn.Visibility = mode != DnsMode.None ? Visibility.Visible : Visibility.Collapsed;
+        DnsFixBtn.Visibility = mode == DnsMode.None && _dnsCheck?.Spoofed == true && DnsFix.SystemDohSupported
+            ? Visibility.Visible : Visibility.Collapsed;
+        DnsCheckBtn.IsEnabled = !_dnsChecking;
+        DnsStatus.Text = DnsSummary(server);
+    }
+
+    private string DnsSummary(DohServer? server = null)
+    {
+        server ??= DnsFix.ServerByName(_cfg.DnsServer);
+        if (_cfg.DnsMode != DnsMode.None && _dnsServerAlive == false)
+            return $"DNS «{server?.Name}» не отвечает — сайты могут не открываться. Нажми «Вернуть как было».";
+        if (_cfg.DnsMode == DnsMode.Ai)
+            return "Включён DNS «Перевал»: нейросети идут через него, остальное — напрямую. Подменить адреса провайдер не может.";
+        if (_cfg.DnsMode == DnsMode.Secure)
+            return $"Включён зашифрованный DNS ({server?.Name}). Провайдер не может подменить адреса.";
+        if (_dnsChecking) return "проверяю…";
+        if (VpnOn) return "Включён VPN — проверить DNS нельзя, он сам выдаёт адреса.";
+        if (_dnsCheck == null) return "не проверялось";
+        if (_dnsCheck.Spoofed)
+            return $"Провайдер подменяет адреса: {_dnsCheck.SpoofedHosts}. Из-за этого обход может не работать." +
+                   (DnsFix.SystemDohSupported ? ""
+                       : " В Windows 10 это исправляется в браузере: Настройки → Конфиденциальность → «Безопасный DNS» → Cloudflare.");
+        if (_dnsCheck.Hosts.All(h => h.Verdict == DnsVerdict.Unknown))
+            return "Не удалось проверить: Cloudflare, Google и AdGuard не отвечают.";
+        return "DNS в порядке — провайдер адреса не подменяет.";
+    }
+
+    private async Task CheckDnsAsync()
+    {
+        if (_dnsChecking) return;
+        _dnsChecking = true;
+        RefreshDnsUi();
+        try
+        {
+            if (_cfg.DnsMode != DnsMode.None)
+            {
+                var server = DnsFix.ServerByName(_cfg.DnsServer);
+                _dnsServerAlive = server != null && await DnsFix.ReachableAsync(server);
+            }
+            else if (!VpnOn)
+            {
+                _dnsCheck = await DnsFix.CheckAsync();
+                foreach (var h in _dnsCheck.Hosts.Where(h => h.Verdict == DnsVerdict.Spoofed))
+                    Log($"DNS: {h.Host} — подмена ({h.Detail})");
+            }
+        }
+        catch (Exception ex) { Log("Проверка DNS не удалась: " + ex.Message); }
+        finally
+        {
+            _dnsChecking = false;
+            RefreshDnsUi();
+        }
+    }
+
+    /// <summary>Проблемы DNS для карточки диагностики.</summary>
+    private IEnumerable<Issue> DnsIssues()
+    {
+        if (_cfg.DnsMode != DnsMode.None && _dnsServerAlive == false)
+            yield return new Issue
+            {
+                Id = "dns-down", Level = IssueLevel.Error,
+                Title = $"DNS «{DnsFix.ServerByName(_cfg.DnsServer)?.Name}» не отвечает",
+                Hint = "Его включил DreddZapret. Пока он не отвечает, сайты могут не открываться — верни DNS как было.",
+                FixLabel = "Вернуть как было",
+                Fix = RestoreDnsCoreAsync,
+            };
+        else if (_cfg.DnsMode == DnsMode.None && _dnsCheck?.Spoofed == true)
+            yield return new Issue
+            {
+                Id = "dns-spoof", Level = IssueLevel.Error,
+                Title = "Провайдер подменяет адреса: " + _dnsCheck.SpoofedHosts,
+                Hint = DnsFix.SystemDohSupported
+                    ? "Из-за этого не поможет ни одна стратегия. Исправить — включить зашифрованный DNS."
+                    : "Из-за этого не поможет ни одна стратегия. В Windows 10 включи «Безопасный DNS» в браузере: Настройки → Конфиденциальность → Безопасный DNS → Cloudflare.",
+                FixLabel = DnsFix.SystemDohSupported ? "Исправить DNS" : null,
+                Fix = DnsFix.SystemDohSupported ? async () => { await EnableSecureDnsCoreAsync(); } : null,
+            };
+    }
+
+    private async void DnsCheck_Click(object sender, RoutedEventArgs e)
+    {
+        await CheckDnsAsync();
+        if (_cfg.DnsMode == DnsMode.None && _dnsCheck != null)
+            foreach (var h in _dnsCheck.Hosts)
+                Log($"DNS: {h.Host} — " + h.Verdict switch
+                {
+                    DnsVerdict.Ok => "в порядке",
+                    DnsVerdict.Spoofed => "подмена: " + h.Detail,
+                    _ => "не проверить: " + h.Detail,
+                });
+    }
+
+    private async void DnsFix_Click(object sender, RoutedEventArgs e)
+    {
+        string? result = null;
+        await RunBusy("Включаю зашифрованный DNS…", async () => result = await EnableSecureDnsCoreAsync());
+        RefreshDnsUi();
+        if (result != null)
+            MessageBox.Show(this, result, "DNS", MessageBoxButton.OK, MessageBoxImage.Information);
+        await RunDiagnosticsAsync(userAsked: false);
+    }
+
+    private async void DnsRevert_Click(object sender, RoutedEventArgs e)
+    {
+        await RunBusy("Возвращаю DNS…", RestoreDnsCoreAsync);
+        await RunDiagnosticsAsync(userAsked: false);
+    }
+
+    private async void AiSwitch_Click(object sender, RoutedEventArgs e)
+    {
+        if (AiSwitch.IsChecked != true)
+        {
+            await RunBusy("Возвращаю DNS…", RestoreDnsCoreAsync);
+            await RunDiagnosticsAsync(userAsked: false);
+            return;
+        }
+
+        AiSwitch.IsChecked = false;
+        if (MessageBox.Show(this,
+                "Включу бесплатный DNS «Перевал» (pereval.top). Он направляет ChatGPT, Claude, Gemini, Copilot, Cursor и ещё десятки сервисов " +
+                "через свой узел за границей. Остальной интернет идёт как обычно, шифрование не вскрывается.\n\n" +
+                "Учти:\n" +
+                "• это сторонний сервис — он видит, на какие сайты ты заходишь;\n" +
+                "• бесплатный тариф без гарантий: если «Перевал» перестанет работать, сайты могут не открываться — " +
+                "я предупрежу, а галочка вернёт DNS как было;\n" +
+                "• если нейросеть всё равно не открывается — выключи IPv6 или закрой VPN.\n\n" +
+                "Включить?",
+                "Нейросети через «Перевал»", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+            return;
+
+        string? warn = null;
+        await RunBusy("Включаю «Перевал»…", async () =>
+        {
+            if (!await DnsFix.ReachableAsync(DnsFix.Pereval))
+                throw new InvalidOperationException("«Перевал» сейчас не отвечает. Не включаю — иначе могут перестать открываться сайты. Попробуй позже.");
+            await ApplyDnsCoreAsync(DnsFix.Pereval, DnsMode.Ai);
+            await Task.Delay(1000);
+            if (!await DnsFix.SystemUsesAsync(DnsFix.Pereval, DnsFix.AiProbeHost))
+                warn = "DNS переключён, но Windows ещё отвечает по-старому. Перезапусти браузер; если не поможет — перезагрузи компьютер.";
+            Log("DNS: включён «Перевал» для нейросетей");
+        });
+        RefreshDnsUi();
+        MessageBox.Show(this,
+            warn ?? "Готово. Перезапусти браузер (или приложение ChatGPT/Claude) — и нейросети должны открыться.",
+            "Нейросети", MessageBoxButton.OK, warn == null ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
+
+    /// <summary>Включает Cloudflare/Google (какой ответит). Возвращает текст для человека.</summary>
+    private async Task<string> EnableSecureDnsCoreAsync()
+    {
+        var server = await DnsFix.FirstReachableAsync(DnsFix.SecureServers)
+                     ?? throw new InvalidOperationException("Cloudflare, Google и AdGuard не отвечают — включить зашифрованный DNS не получится.");
+        await ApplyDnsCoreAsync(server, DnsMode.Secure);
+        Log($"DNS: включён зашифрованный DNS ({server.Name})");
+        await Task.Delay(1000);
+        var check = await DnsFix.CheckAsync();
+        if (check.Spoofed)
+            return $"Включил зашифрованный DNS ({server.Name}), но подмена осталась: {check.SpoofedHosts}.\n\n" +
+                   "Перезагрузи компьютер. Если не поможет — включи «Безопасный DNS» в браузере (Настройки → Конфиденциальность).";
+        _dnsCheck = check;
+        return $"Готово: включён зашифрованный DNS ({server.Name}). Провайдер больше не подменяет адреса.\n\nВернуть как было — кнопкой в блоке «DNS».";
+    }
+
+    private async Task ApplyDnsCoreAsync(DohServer server, DnsMode mode)
+    {
+        // снимок делаем только с «родных» настроек — при переключении Cloudflare → «Перевал» оригинал не теряем
+        if (_cfg.DnsMode == DnsMode.None) _cfg.DnsBackup = DnsFix.Snapshot();
+        _cfg.DnsMode = mode;
+        _cfg.DnsServer = server.Name;
+        _cfg.Save();
+        try { await DnsFix.ApplyAsync(server); }
+        catch
+        {
+            await RestoreDnsCoreAsync();
+            throw;
+        }
+        _dnsServerAlive = true;
+    }
+
+    private async Task RestoreDnsCoreAsync()
+    {
+        await DnsFix.RestoreAsync(_cfg.DnsBackup);
+        _cfg.DnsMode = DnsMode.None;
+        _cfg.DnsServer = null;
+        _cfg.DnsBackup = new();
+        _cfg.Save();
+        _dnsServerAlive = null;
+        _dnsCheck = null;
+        Log("DNS: возвращён как был");
+        Dispatcher.Invoke(RefreshDnsUi);
+    }
+
     // =============== Диагностика ===============
 
     private sealed class IssueView
@@ -989,7 +1194,9 @@ public partial class MainWindow : Window
             }
             : new List<Issue>();
 #endif
-
+        await CheckDnsAsync();
+        _issues.AddRange(DnsIssues());
+        _issues = _issues.OrderByDescending(i => i.Level).ToList();
 
         DiagList.ItemsSource = _issues.Select(i => new IssueView
         {
@@ -1071,9 +1278,10 @@ public partial class MainWindow : Window
         {
             sb.AppendLine($"Проверка связи ({_lastCheckAt:HH:mm}, стратегия: {(_lastCheck.Strategy == "" ? "без обхода" : _lastCheck.Strategy)}):");
             foreach (var t in _lastCheck.Targets)
-                sb.AppendLine($"  {(t.Ok ? "OK  " : "FAIL")} {t.Name}" + (t.Ok ? $" {t.Ms:0} мс" : ""));
+                sb.AppendLine($"  {(t.Ok ? "OK  " : "FAIL")} {t.Name}" + (t.Ok ? $" {t.Ms:0} мс" : t.Error != null ? $" ({t.Error})" : ""));
         }
         else sb.AppendLine("Проверка связи: не проводилась");
+        sb.AppendLine("DNS: " + DnsSummary());
 
         sb.AppendLine();
         sb.AppendLine(_issues.Count == 0 ? "Диагностика: проблем нет" : "Диагностика:");

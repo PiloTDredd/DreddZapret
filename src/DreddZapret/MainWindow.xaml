@@ -220,6 +220,35 @@
           </StackPanel>
         </Border>
 
+        <!-- DNS -->
+        <Border Style="{StaticResource CardBorder}">
+          <StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+              <TextBlock Style="{StaticResource Label}" Margin="0" Text="DNS"/>
+              <Label Style="{StaticResource Help}"
+                     ToolTip="Некоторые провайдеры подменяют адреса Discord и YouTube — тогда не помогает ни одна стратегия.&#x0a;Я сравниваю ответ твоего DNS с ответом Cloudflare / Google / AdGuard. Если нашёл подмену — появится кнопка «Исправить DNS»: включу зашифрованный DNS (Windows 11), провайдер больше не сможет его подменить.&#x0a;&#x0a;Если DNS в порядке — ничего трогать не нужно."/>
+            </StackPanel>
+            <TextBlock x:Name="DnsStatus" TextWrapping="Wrap" Text="проверяю…"/>
+            <WrapPanel Margin="0,10,0,0">
+              <Button x:Name="DnsFixBtn" Content="Исправить DNS" Margin="0,0,8,0" Click="DnsFix_Click"
+                      Style="{StaticResource AccentButton}" Visibility="Collapsed"
+                      ToolTip="Включу зашифрованный DNS (Cloudflare, Google или AdGuard — какой доступен).&#x0a;Если он перестанет отвечать, Windows сама вернётся к обычному DNS — интернет не пропадёт."/>
+              <Button x:Name="DnsRevertBtn" Content="Вернуть как было" Margin="0,0,8,0" Click="DnsRevert_Click"
+                      Visibility="Collapsed" ToolTip="Верну DNS, который был на компьютере до DreddZapret."/>
+              <Button x:Name="DnsCheckBtn" Content="Проверить" Click="DnsCheck_Click"
+                      ToolTip="Проверить, подменяет ли провайдер адреса Discord и YouTube"/>
+            </WrapPanel>
+            <CheckBox x:Name="AiSwitch" Style="{StaticResource Switch}" Margin="0,14,0,0" Click="AiSwitch_Click"
+                      ToolTip="ChatGPT, Claude, Gemini, Copilot, Cursor и др. пишут «недоступно в вашей стране»? Включи.&#x0a;&#x0a;Как это работает: DNS-сервис «Перевал» (pereval.top, бесплатно) направляет только эти сервисы через свой узел за границей. Остальной интернет идёт как обычно. Шифрование не вскрывается.&#x0a;&#x0a;Это сторонний сервис: он видит, на какие сайты ты заходишь, и может перестать работать. Выключение возвращает DNS как было.">
+              <StackPanel>
+                <TextBlock Text="Нейросети (ChatGPT, Claude, Gemini)"/>
+                <TextBlock x:Name="AiStatus" Style="{StaticResource Label}" Margin="0,2,0,0" TextWrapping="Wrap"
+                           Text="Через бесплатный DNS «Перевал» · pereval.top"/>
+              </StackPanel>
+            </CheckBox>
+          </StackPanel>
+        </Border>
+
         <!-- Мои сайты — спрятано в 1.0 (фокус на Discord и YouTube). Вернуть: убрать Visibility. -->
         <Border x:Name="SitesCard" Style="{StaticResource CardBorder}" Visibility="Collapsed">
           <StackPanel>

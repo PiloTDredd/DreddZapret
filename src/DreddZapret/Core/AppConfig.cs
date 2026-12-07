@@ -35,6 +35,11 @@ public sealed class AppConfig
     /// <summary>Когда последний раз сами обновляли список IP (раз в неделю — тихо).</summary>
     public DateTime IpsetUpdatedAt { get; set; }
 
+    /// <summary>Какой DNS включили мы (None — системный не трогали) и что было на адаптерах до этого.</summary>
+    public DnsMode DnsMode { get; set; }
+    public string? DnsServer { get; set; }
+    public List<AdapterDnsBackup> DnsBackup { get; set; } = new();
+
     public Dictionary<string, StrategyScore> Scores { get; set; } = new();
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };

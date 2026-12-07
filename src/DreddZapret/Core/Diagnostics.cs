@@ -37,7 +37,7 @@ public static class Diagnostics
     private static readonly string[] ConflictServices = { "GoodbyeDPI", "discordfix_zapret", "winws1", "winws2" };
 
     private static readonly Regex VpnAdapter = new(
-        @"wintun|wireguard|tap-windows|\btap\b|\btun\b|openvpn|sing-?box|clash|mihomo|happ|outline|hiddify|v2ray|xray|amnezia|nekoray|hysteria|tunnel",
+        @"wintun|wireguard|tap-windows|\btap\b|\btun\b|openvpn|sing-?box|clash|mihomo|happ|outline|hiddify|v2ray|xray|amnezia|nekoray|hysteria|incy|tunnel",
         RegexOptions.IgnoreCase);
 
     public static Task<List<Issue>> RunAsync() => Task.Run(Run);
@@ -245,6 +245,8 @@ public static class Diagnostics
         return null;
     }
 
+    public static bool IsVpnAdapter(NetworkInterface n) => VpnAdapter.IsMatch(n.Description) || VpnAdapter.IsMatch(n.Name);
+
     private static List<string> ActiveVpnAdapters()
     {
         try
@@ -252,7 +254,7 @@ public static class Diagnostics
             return NetworkInterface.GetAllNetworkInterfaces()
                 .Where(n => n.OperationalStatus == OperationalStatus.Up &&
                             n.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
-                            (VpnAdapter.IsMatch(n.Description) || VpnAdapter.IsMatch(n.Name)))
+                            IsVpnAdapter(n))
                 .Select(n => n.Name).ToList();
         }
         catch { return new(); }
