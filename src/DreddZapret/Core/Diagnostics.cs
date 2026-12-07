@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.ServiceProcess;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -208,6 +209,24 @@ public static class Diagnostics
 
         // --- Файлы и путь
         // целостность файлов zapret (антивирус) — CoreIntegrity, показывает MainWindow с кнопкой «Переустановить»
+        // --- Запущено прямо из архива (WinRAR/7-Zip/Проводник распаковывают во временную папку)
+        if (RunFromTemp())
+            list.Add(new Issue
+            {
+                Id = "from-archive", Level = IssueLevel.Error,
+                Title = "Программа запущена прямо из архива",
+                Hint = "Windows удалит эти файлы, как только закроешь архив, — и обход перестанет работать. " +
+                       "Распакуй архив в отдельную папку, например C:\\DreddZapret, и запусти оттуда.",
+            });
+        // --- «Загрузки» часто чистят — вместе с программой пропадает и обход
+        else if (InFolder(DownloadsDir()))
+            list.Add(new Issue
+            {
+                Id = "downloads", Level = IssueLevel.Warning,
+                Title = "Программа лежит в «Загрузках»",
+                Hint = "Её легко удалить при чистке «Загрузок» — вместе с ней пропадёт обход. Перенеси папку с программой, " +
+                       "например, в C:\\DreddZapret: сначала выключи «Запускать вместе с Windows», после переноса включи снова.",
+            });
         if (Regex.IsMatch(Paths.AppDir, "[а-яА-ЯёЁ]"))
             list.Add(new Issue
             {
@@ -271,6 +290,36 @@ public static class Diagnostics
         }
         catch { return new(); }
     }
+
+    private static bool InFolder(string? folder)
+    {
+        if (string.IsNullOrEmpty(folder)) return false;
+        var dir = Path.GetFullPath(Paths.AppDir).TrimEnd('\\') + "\\";
+        return dir.StartsWith(Path.GetFullPath(folder).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool RunFromTemp() =>
+        InFolder(Path.GetTempPath()) ||
+        Regex.IsMatch(Paths.AppDir, @"\\(Rar\$EX|7z[A-Z0-9]+|Temp1_)", RegexOptions.IgnoreCase);
+
+    /// <summary>Настоящая папка «Загрузки» (её могут перенести на другой диск).</summary>
+    private static string? DownloadsDir()
+    {
+        try
+        {
+            var downloads = new Guid("374DE290-123F-4565-9164-39C4925E467B");
+            if (SHGetKnownFolderPath(downloads, 0, IntPtr.Zero, out var p) == 0)
+            {
+                try { return Marshal.PtrToStringUni(p); }
+                finally { Marshal.FreeCoTaskMem(p); }
+            }
+        }
+        catch { }
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+    }
+
+    [DllImport("shell32.dll")]
+    private static extern int SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid id, uint flags, IntPtr token, out IntPtr path);
 
     private static string? ZapretServiceImagePath()
     {

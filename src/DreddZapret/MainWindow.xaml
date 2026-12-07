@@ -442,6 +442,15 @@
               <Run Text="✓" Foreground="{StaticResource Ok}" FontWeight="Bold"/> Открытый код, exe собирается на GitHub из исходников<LineBreak/>
               <Run Text="✓" Foreground="{StaticResource Ok}" FontWeight="Bold"/> Это не VPN: трафик никуда не уходит, всё работает на твоём ПК
             </TextBlock>
+            <Border Margin="0,12,0,0" Padding="12,9" CornerRadius="10" Background="#2A2418" BorderBrush="#4A3A1E" BorderThickness="1">
+              <TextBlock TextWrapping="Wrap" FontSize="12.5" LineHeight="18">
+                <Run Text="⚠" Foreground="{StaticResource Warn}" FontWeight="Bold"/>
+                Скачивай DreddZapret только с
+                <Hyperlink NavigateUri="https://github.com/PiloTDredd/DreddZapret/releases"
+                           RequestNavigate="Link_Navigate" Foreground="{StaticResource Accent}">GitHub PiloTDredd/DreddZapret</Hyperlink>.
+                Копии с других сайтов, из чатов и «сборок» могут быть с вирусом — я их не выкладываю.
+              </TextBlock>
+            </Border>
             <WrapPanel Margin="0,14,0,0">
               <Button x:Name="DonateBtn" Style="{StaticResource CoffeeButton}" Margin="0,0,8,0" Click="Donate_Click">
                 <StackPanel Orientation="Horizontal">
@@ -485,6 +494,8 @@
                    Text="Пока идёт проверка, интернет может на секунду «моргать» — это нормально."/>
         <TextBlock Margin="0,6,0,0" Style="{StaticResource Label}" TextWrapping="Wrap" TextAlignment="Center"
                    Text="Бесплатно навсегда · открытый код · не VPN"/>
+        <TextBlock Margin="0,4,0,0" Style="{StaticResource Label}" TextWrapping="Wrap" TextAlignment="Center"
+                   Text="Официально — только на GitHub: PiloTDredd/DreddZapret"/>
 
         <CheckBox x:Name="WizServiceSwitch" Style="{StaticResource Switch}" Margin="4,16,4,0" IsChecked="True">
           <StackPanel>
