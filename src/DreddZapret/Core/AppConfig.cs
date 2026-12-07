@@ -32,6 +32,9 @@ public sealed class AppConfig
     /// <summary>Сколько раз уже показывали «я свернулся в трей» (показываем первые разы, потом не надоедаем).</summary>
     public int TrayHintCount { get; set; }
 
+    /// <summary>Плашку «Поддержать» показываем один раз — после первого удачного автоподбора.</summary>
+    public bool DonateBannerShown { get; set; }
+
     /// <summary>Когда последний раз сами обновляли список IP (раз в неделю — тихо).</summary>
     public DateTime IpsetUpdatedAt { get; set; }
 

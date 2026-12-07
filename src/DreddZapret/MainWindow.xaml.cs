@@ -113,6 +113,8 @@ public partial class MainWindow : Window
         if (Demo) await CheckConnectionAsync();
         if (Environment.GetEnvironmentVariable("ZD_DEMO_SITE") is { Length: > 0 } demoSite)
             ShowSiteResult(demoSite, "Ok");
+        if (Environment.GetEnvironmentVariable("ZD_DEMO_DONATE") == "1")
+            DonateBanner.Visibility = Visibility.Visible;
         if (double.TryParse(Environment.GetEnvironmentVariable("ZD_SCROLL"), out var off))
         {
             await Task.Delay(1500);
@@ -134,6 +136,7 @@ public partial class MainWindow : Window
 
             GameBox.ItemsSource = GameLabels;
             GameBox.SelectedIndex = Array.IndexOf(ZapretSettings.GameModes, ZapretSettings.ReadGameFilter().Mode);
+            GameSwitch.IsChecked = ZapretSettings.ReadGameFilter().Mode != "disabled";
 
             YtBox.ItemsSource = YtLabels;
             YtBox.SelectedIndex = Array.IndexOf(ZapretSettings.YoutubeWsModes, ZapretSettings.ReadYoutubeWs());
@@ -259,7 +262,7 @@ public partial class MainWindow : Window
     {
         _busy = busy;
         foreach (var c in new Control[] { PowerBtn, StrategyBox, AutoPickBtn, ServiceSwitch, LaunchSwitch,
-                     GameBox, YtBox, IpsetBox, CheckUpdBtn, IpsetUpdBtn, RemoveBtn, UpdateNowBtn, AppUpdateNowBtn, FromFileBtn, CheckConnBtn, DiagBtn, SiteCheckBtn, SiteAddBtn, DiscordCacheBtn, TgSwitch, TgConnectBtn, UninstallBtn })
+                     GameBox, GameSwitch, YtBox, IpsetBox, CheckUpdBtn, IpsetUpdBtn, RemoveBtn, UpdateNowBtn, AppUpdateNowBtn, FromFileBtn, CheckConnBtn, DiagBtn, SiteCheckBtn, SiteAddBtn, DiscordCacheBtn, TgSwitch, TgConnectBtn, UninstallBtn })
             c.IsEnabled = !busy;
         if (busy)
         {
@@ -392,7 +395,10 @@ public partial class MainWindow : Window
         try
         {
             if (sender == GameBox && GameBox.SelectedIndex >= 0)
+            {
                 ZapretSettings.WriteGameMode(ZapretSettings.GameModes[GameBox.SelectedIndex]);
+                GameSwitch.IsChecked = GameBox.SelectedIndex > 0;
+            }
             else if (sender == YtBox && YtBox.SelectedIndex >= 0)
                 ZapretSettings.WriteYoutubeWs(ZapretSettings.YoutubeWsModes[YtBox.SelectedIndex]);
             else if (sender == IpsetBox && IpsetBox.SelectedIndex >= 0)
@@ -540,8 +546,42 @@ public partial class MainWindow : Window
         }
 
         await StartAsync();
+        if (best.AllWork && !VpnOn) ShowDonateOnce();
         return best;
     }
+
+    // =============== Игры ===============
+
+    private async void GameSwitch_Click(object sender, RoutedEventArgs e)
+    {
+        var mode = GameSwitch.IsChecked == true ? "all" : "disabled";
+        try { ZapretSettings.WriteGameMode(mode); }
+        catch (Exception ex) { Log("Не удалось сохранить: " + ex.Message); return; }
+        _loading = true;
+        GameBox.SelectedIndex = Array.IndexOf(ZapretSettings.GameModes, mode);
+        _loading = false;
+        Log(mode == "all" ? "Обход для игр включён" : "Обход для игр выключен");
+        await RestartIfRunningAsync();
+    }
+
+    // =============== «Поддержать» — один раз, когда всё заработало ===============
+
+    private void ShowDonateOnce()
+    {
+        if (_cfg.DonateBannerShown || string.IsNullOrEmpty(AppInfo.DonateUrl)) return;
+        _cfg.DonateBannerShown = true;
+        _cfg.Save();
+        DonateBanner.Visibility = Visibility.Visible;
+        MainScroll.ScrollToTop();
+    }
+
+    private void DonateBanner_Click(object sender, RoutedEventArgs e)
+    {
+        DonateBanner.Visibility = Visibility.Collapsed;
+        OpenUrl(AppInfo.DonateUrl);
+    }
+
+    private void DonateBannerClose_Click(object sender, RoutedEventArgs e) => DonateBanner.Visibility = Visibility.Collapsed;
 
     // =============== Мастер первого запуска ===============
 

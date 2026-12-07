@@ -34,6 +34,39 @@
     <ScrollViewer x:Name="MainScroll" Grid.Row="1" VerticalScrollBarVisibility="Hidden">
       <StackPanel>
 
+        <!-- Разовая плашка «Поддержать» после удачного автоподбора -->
+        <Border x:Name="DonateBanner" CornerRadius="14" Margin="0,0,0,12" Padding="18,16" Visibility="Collapsed"
+                BorderThickness="1" BorderBrush="#5A3A2A">
+          <Border.Background>
+            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+              <GradientStop Color="#3A2418" Offset="0"/>
+              <GradientStop Color="#2A1B2E" Offset="1"/>
+            </LinearGradientBrush>
+          </Border.Background>
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="🎉" FontSize="30" VerticalAlignment="Top" Margin="0,0,14,0"/>
+            <StackPanel Grid.Column="1">
+              <TextBlock Text="Всё заработало!" FontSize="16" FontWeight="SemiBold"/>
+              <TextBlock Margin="0,4,0,0" TextWrapping="Wrap" Opacity="0.85"
+                         Text="Discord и YouTube открываются. DreddZapret бесплатный и без рекламы — я делаю его один по вечерам. Если он тебе помог, поддержи рублём: это правда помогает выпускать обновления ♥"/>
+              <WrapPanel Margin="0,12,0,0">
+                <Button Style="{StaticResource CoffeeButton}" Margin="0,0,12,0" Click="DonateBanner_Click">
+                  <StackPanel Orientation="Horizontal">
+                    <ContentControl Template="{StaticResource CoffeeIcon}" Width="16" Height="16" Margin="0,0,7,0"/>
+                    <TextBlock Text="Поддержать" Foreground="White" FontWeight="SemiBold" FontSize="13"/>
+                  </StackPanel>
+                </Button>
+                <Button Style="{StaticResource LinkButton}" Content="Не сейчас" VerticalAlignment="Center"
+                        Click="DonateBannerClose_Click"/>
+              </WrapPanel>
+            </StackPanel>
+          </Grid>
+        </Border>
+
         <!-- Баннер обновления самой программы -->
         <Border x:Name="AppUpdateBanner" Style="{StaticResource CardBorder}" Background="#1E2A44" Visibility="Collapsed">
           <DockPanel>
@@ -191,6 +224,24 @@
             <CheckBox x:Name="WatchSwitch" Style="{StaticResource Switch}" Margin="0,12,0,0" Click="Watch_Click"
                       ToolTip="Раз в 10 минут тихо проверяю Discord и YouTube. Если перестали открываться (провайдер поменял блокировку) — пришлю уведомление и предложу подобрать стратегию заново.">
               <TextBlock Text="Следить за связью"/>
+            </CheckBox>
+          </StackPanel>
+        </Border>
+
+        <!-- Игры -->
+        <Border Style="{StaticResource CardBorder}">
+          <StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+              <TextBlock Style="{StaticResource Label}" Margin="0" Text="ИГРЫ"/>
+              <Label Style="{StaticResource Help}"
+                     ToolTip="Обход для онлайн-игр: zapret начинает обрабатывать игровые порты (1024–65535, TCP и UDP).&#x0a;Включай, если игра не подключается к серверу, вылетает с сетевой ошибкой или голосовой чат молчит.&#x0a;&#x0a;Без нужды не включай: может мешать другим программам. Точная настройка (только TCP / только UDP) — в «Настройках»."/>
+            </StackPanel>
+            <CheckBox x:Name="GameSwitch" Style="{StaticResource Switch}" Click="GameSwitch_Click">
+              <StackPanel>
+                <TextBlock Text="Обход для игр"/>
+                <TextBlock Style="{StaticResource Label}" Margin="0,2,0,0" TextWrapping="Wrap"
+                           Text="Call of Duty, Escape from Tarkov, Apex Legends и др. — если игра не подключается к серверу"/>
+              </StackPanel>
             </CheckBox>
           </StackPanel>
         </Border>
