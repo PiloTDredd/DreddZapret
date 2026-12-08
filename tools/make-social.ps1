@@ -76,8 +76,8 @@ $accent = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb
 $muted = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 138, 146, 168))
 
 $g.DrawString('DREDDZAPRET', (Font 'Segoe UI Black' 66 'Regular'), $white, 56, 226)
-$g.DrawString("Discord и YouTube`nбез танцев с бубном", (Font 'Segoe UI Semibold' 34), $soft, 62, 318)
-$g.DrawString('zapret в одну кнопку · автоподбор · диагностика', (Font 'Segoe UI' 21), $accent, 64, 424)
+$g.DrawString("Discord, YouTube и Telegram`nбез танцев с бубном", (Font 'Segoe UI Semibold' 34), $soft, 62, 318)
+$g.DrawString('автоподбор · проверка DNS · режим для игр', (Font 'Segoe UI' 21), $accent, 64, 424)
 $g.DrawString('github.com/PiloTDredd', (Font 'Segoe UI' 22), $muted, 64, 556)
 
 $out = Join-Path $root 'docs\social-preview.png'
