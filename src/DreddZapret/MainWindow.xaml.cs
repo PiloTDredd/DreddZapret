@@ -46,6 +46,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        DnsFix.UsePerevalV4(_cfg.PerevalV4); // «Перевал» включён — проверяем ровно те адреса, что стоят на адаптере
         _log = new Progress<string>(Log);
         _status = new Progress<string>(t => { if (_busy) StateText.Text = t; });
         Loaded += OnLoaded;
@@ -1180,6 +1181,8 @@ public partial class MainWindow : Window
         RefreshDnsUi();
         try
         {
+            if (_cfg.DnsMode == DnsMode.Ai)
+                await UpdatePerevalAddressAsync();
             if (_cfg.DnsMode != DnsMode.None)
             {
                 var server = DnsFix.ServerByName(_cfg.DnsServer);
@@ -1279,8 +1282,17 @@ public partial class MainWindow : Window
         string? warn = null;
         await RunBusy("Включаю «Перевал»…", async () =>
         {
-            if (!await DnsFix.ReachableAsync(DnsFix.Pereval))
-                throw new InvalidOperationException("«Перевал» сейчас не отвечает. Не включаю — иначе могут перестать открываться сайты. Попробуй позже.");
+            if (await DnsFix.RefreshPerevalAsync())
+                Log($"DNS: у «Перевала» новый адрес — {string.Join(", ", DnsFix.Pereval.V4)}");
+            var reach = await DnsFix.ProbeAsync(DnsFix.Pereval);
+            if (reach == DnsReach.None)
+                throw new InvalidOperationException(
+                    $"До «Перевала» ({DnsFix.Pereval.V4[0]}) не достучаться. Не включаю — иначе могут перестать открываться сайты.\n\n" +
+                    (VpnOn
+                        ? "Включён VPN — с ним «Перевал» не нужен: нейросети и так идут через VPN."
+                        : "Скорее всего, его адрес блокирует провайдер, или сервис временно лежит. Проверь pereval.top и попробуй позже."));
+            if (reach == DnsReach.PlainOnly)
+                Log("DNS: зашифрованный канал (DoH) у «Перевала» не отвечает — работаю через обычный DNS");
             await ApplyDnsCoreAsync(DnsFix.Pereval, DnsMode.Ai);
             await Task.Delay(1000);
             if (!await DnsFix.SystemUsesAsync(DnsFix.Pereval, DnsFix.AiProbeHost))
@@ -1315,6 +1327,7 @@ public partial class MainWindow : Window
         if (_cfg.DnsMode == DnsMode.None) _cfg.DnsBackup = DnsFix.Snapshot();
         _cfg.DnsMode = mode;
         _cfg.DnsServer = server.Name;
+        _cfg.PerevalV4 = mode == DnsMode.Ai ? server.V4.ToList() : new();
         _cfg.Save();
         try { await DnsFix.ApplyAsync(server); }
         catch
@@ -1325,12 +1338,35 @@ public partial class MainWindow : Window
         _dnsServerAlive = true;
     }
 
+    /// <summary>
+    /// «Перевал» включён, а его IP сменился (смотрим его DNS-запись) — тихо переставляем адаптеры на новый адрес.
+    /// </summary>
+    private async Task UpdatePerevalAddressAsync()
+    {
+        var old = _cfg.PerevalV4.Count > 0 ? _cfg.PerevalV4.ToList() : DnsFix.PerevalDefaultV4.ToList();
+        if (!await DnsFix.RefreshPerevalAsync()) return;
+        if (await DnsFix.ProbeAsync(DnsFix.Pereval) == DnsReach.None) return; // новый адрес не отвечает — не трогаем
+        try
+        {
+            await DnsFix.ApplyAsync(DnsFix.Pereval, staleDohIps: old);
+            _cfg.PerevalV4 = DnsFix.Pereval.V4.ToList();
+            _cfg.Save();
+            Log($"DNS: у «Перевала» сменился адрес ({string.Join(", ", old)} → {string.Join(", ", DnsFix.Pereval.V4)}) — переключил");
+        }
+        catch (Exception ex)
+        {
+            DnsFix.UsePerevalV4(old);
+            Log("DNS: не удалось перейти на новый адрес «Перевала»: " + ex.Message);
+        }
+    }
+
     private async Task RestoreDnsCoreAsync()
     {
-        await DnsFix.RestoreAsync(_cfg.DnsBackup);
+        await DnsFix.RestoreAsync(_cfg.DnsBackup, _cfg.PerevalV4);
         _cfg.DnsMode = DnsMode.None;
         _cfg.DnsServer = null;
         _cfg.DnsBackup = new();
+        _cfg.PerevalV4 = new();
         _cfg.Save();
         _dnsServerAlive = null;
         _dnsCheck = null;

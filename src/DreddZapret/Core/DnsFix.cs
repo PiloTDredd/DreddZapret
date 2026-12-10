@@ -35,6 +35,9 @@ public sealed class AdapterDnsBackup
 
 public enum DnsVerdict { Ok, Spoofed, Unknown }
 
+/// <summary>Как отвечает DNS-сервер: по DoH, только обычным DNS или никак.</summary>
+public enum DnsReach { None, PlainOnly, Doh }
+
 public sealed record DnsHostCheck(string Host, DnsVerdict Verdict, string Detail);
 
 public sealed record DnsCheck(DnsHostCheck[] Hosts)
@@ -66,10 +69,46 @@ public static class DnsFix
         new[] { "94.140.14.140", "94.140.14.141" }, new[] { "2a10:50c0::1:ff", "2a10:50c0::2:ff" },
         "https://unfiltered.adguard-dns.com/dns-query");
 
-    /// <summary>Бесплатный тариф «Перевала». IPv6-адреса у него нет.</summary>
-    public static readonly DohServer Pereval = new("Перевал",
-        new[] { "153.80.200.170" }, Array.Empty<string>(),
-        "https://free.pereval.top/dns-query");
+    /// <summary>Имя бесплатного тарифа «Перевала»: по его A-записи узнаём актуальный IP.</summary>
+    public const string PerevalHost = "free.pereval.top";
+
+    /// <summary>Вшитый адрес «Перевала» — если узнать свежий не получилось.</summary>
+    public static readonly string[] PerevalDefaultV4 = { "153.80.200.170" };
+
+    /// <summary>Бесплатный тариф «Перевала». IPv6-адреса у него нет. IP может смениться — см. <see cref="RefreshPerevalAsync"/>.</summary>
+    public static DohServer Pereval { get; private set; } = new("Перевал",
+        PerevalDefaultV4, Array.Empty<string>(),
+        $"https://{PerevalHost}/dns-query");
+
+    /// <summary>Подставить адреса «Перевала» (сохранённые в настройках или свежие из DNS).</summary>
+    public static void UsePerevalV4(IReadOnlyCollection<string>? v4)
+    {
+        var ok = v4?.Where(a => IPAddress.TryParse(a, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork).ToArray();
+        if (ok is { Length: > 0 }) Pereval = Pereval with { V4 = ok };
+    }
+
+    /// <summary>
+    /// Узнать текущий IP «Перевала» по его DNS-записи (через Cloudflare/Google/AdGuard, мимо провайдера).
+    /// Если адрес сменился — подставляет новый и возвращает true.
+    /// </summary>
+    public static async Task<bool> RefreshPerevalAsync(CancellationToken ct = default)
+    {
+        foreach (var s in SecureServers)
+        {
+            IPAddress[] ips;
+            try { ips = await ResolveDohAsync(s, PerevalHost, ct); }
+            catch { continue; }
+            // адреса Cloudflare/Google/AdGuard не берём: их DoH-записи в Windows встроенные, при откате их удалять нельзя
+            var known = SecureServers.SelectMany(x => x.V4).ToHashSet();
+            var fresh = ips.Where(ip => !IsBogon(ip) && !IsFakeIp(ip)).Select(ip => ip.ToString())
+                .Where(a => !known.Contains(a)).Distinct().OrderBy(a => a).ToArray();
+            if (fresh.Length == 0) continue;
+            if (fresh.SequenceEqual(Pereval.V4.OrderBy(a => a))) return false;
+            Pereval = Pereval with { V4 = fresh };
+            return true;
+        }
+        return false;
+    }
 
     public static readonly DohServer[] SecureServers = { Cloudflare, Google, AdGuard };
 
@@ -174,7 +213,47 @@ public static class DnsFix
     }
 
     public static async Task<bool> ReachableAsync(DohServer s, CancellationToken ct = default) =>
-        await FirstReachableAsync(new[] { s }, ct) != null;
+        await ProbeAsync(s, ct) != DnsReach.None;
+
+    /// <summary>
+    /// Как отвечает сервер. DoH бывает сломан или порезан, а обычный DNS на том же IP работает —
+    /// Windows тогда сама откатится на него (AllowFallbackToUdp), так что сервер пригоден.
+    /// </summary>
+    public static async Task<DnsReach> ProbeAsync(DohServer s, CancellationToken ct = default)
+    {
+        try { if ((await ResolveDohAsync(s, "www.google.com", ct)).Length > 0) return DnsReach.Doh; }
+        catch { }
+        try { if ((await ResolveUdpAsync(s, "www.google.com", ct)).Length > 0) return DnsReach.PlainOnly; }
+        catch { }
+        return DnsReach.None;
+    }
+
+    /// <summary>Обычный DNS-запрос (UDP 53) прямо на IP сервера.</summary>
+    public static async Task<IPAddress[]> ResolveUdpAsync(DohServer s, string name, CancellationToken ct = default)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(3));
+        using var udp = new UdpClient(AddressFamily.InterNetwork);
+        var q = BuildQuery(name);
+        var id = (ushort)Random.Shared.Next(1, ushort.MaxValue);
+        q[0] = (byte)(id >> 8); q[1] = (byte)id;
+        var ep = new IPEndPoint(IPAddress.Parse(s.V4[0]), 53);
+        await udp.SendAsync(q, ep, cts.Token);
+        while (true)
+        {
+            var r = await udp.ReceiveAsync(cts.Token);
+            if (r.RemoteEndPoint.Equals(ep) && r.Buffer.Length >= 12 && r.Buffer[0] == q[0] && r.Buffer[1] == q[1])
+                return ParseA(r.Buffer);
+        }
+    }
+
+    /// <summary>Ответ сервера: по DoH, если нет — обычным DNS.</summary>
+    private static async Task<IPAddress[]> ResolveAnyAsync(DohServer s, string name, CancellationToken ct)
+    {
+        try { var a = await ResolveDohAsync(s, name, ct); if (a.Length > 0) return a; }
+        catch { }
+        return await ResolveUdpAsync(s, name, ct);
+    }
 
     public static async Task<IPAddress[]> ResolveDohAsync(DohServer s, string name, CancellationToken ct = default)
     {
@@ -278,12 +357,16 @@ public static class DnsFix
     }
 
     /// <summary>Прописать сервер на все интернет-адаптеры и включить для него DoH с откатом на обычный DNS.</summary>
-    public static async Task ApplyAsync(DohServer s)
+    /// <param name="staleDohIps">Старые адреса, чьи DoH-записи в Windows больше не нужны (сменился IP «Перевала»).</param>
+    public static async Task ApplyAsync(DohServer s, IEnumerable<string>? staleDohIps = null)
     {
         var adapters = InternetAdapters();
         if (adapters.Count == 0) throw new InvalidOperationException("Не нашёл сетевой адаптер с интернетом.");
 
         var sb = new StringBuilder("$ErrorActionPreference='Stop'\n");
+        if (SystemDohSupported && staleDohIps != null)
+            foreach (var ip in staleDohIps.Except(s.V4).Where(a => IPAddress.TryParse(a, out _)))
+                sb.Append($"Remove-DnsClientDohServerAddress -ServerAddress '{ip}' -ErrorAction SilentlyContinue\n");
         if (SystemDohSupported)
             foreach (var ip in s.V4.Concat(s.V6))
                 sb.Append($"if (Get-DnsClientDohServerAddress -ServerAddress '{ip}' -ErrorAction SilentlyContinue) " +
@@ -297,7 +380,7 @@ public static class DnsFix
     }
 
     /// <summary>Вернуть DNS на адаптерах как было до нас.</summary>
-    public static async Task RestoreAsync(IReadOnlyList<AdapterDnsBackup> backup)
+    public static async Task RestoreAsync(IReadOnlyList<AdapterDnsBackup> backup, IEnumerable<string>? perevalV4 = null)
     {
         var byId = NetworkInterface.GetAllNetworkInterfaces().ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
         var sb = new StringBuilder("$ErrorActionPreference='Continue'\n");
@@ -313,7 +396,8 @@ public static class DnsFix
         }
         // запись «Перевала» в списке DoH-серверов Windows — наша, убираем
         if (SystemDohSupported)
-            foreach (var ip in Pereval.V4)
+            foreach (var ip in Pereval.V4.Concat(PerevalDefaultV4).Concat(perevalV4 ?? Array.Empty<string>())
+                         .Distinct().Where(a => IPAddress.TryParse(a, out _)))
                 sb.Append($"Remove-DnsClientDohServerAddress -ServerAddress '{ip}' -ErrorAction SilentlyContinue\n");
         sb.Append("Clear-DnsClientCache\n");
         await RunPowerShellAsync(sb.ToString());
@@ -334,7 +418,7 @@ public static class DnsFix
     {
         try
         {
-            var direct = await ResolveDohAsync(s, host, ct);
+            var direct = await ResolveAnyAsync(s, host, ct);
             var sys = await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, ct);
             return direct.Intersect(sys).Any();
         }

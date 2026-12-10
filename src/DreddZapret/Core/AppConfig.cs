@@ -43,6 +43,9 @@ public sealed class AppConfig
     public string? DnsServer { get; set; }
     public List<AdapterDnsBackup> DnsBackup { get; set; } = new();
 
+    /// <summary>Адреса «Перевала», с которыми его включили (берём из его DNS-записи — вдруг сменятся).</summary>
+    public List<string> PerevalV4 { get; set; } = new();
+
     /// <summary>Адаптеры, на которых IPv6 выключили мы (чтобы включить обратно).</summary>
     public List<string> Ipv6DisabledAdapters { get; set; } = new();
 
