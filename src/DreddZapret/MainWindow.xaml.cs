@@ -1296,7 +1296,10 @@ public partial class MainWindow : Window
             await ApplyDnsCoreAsync(DnsFix.Pereval, DnsMode.Ai);
             await Task.Delay(1000);
             if (!await DnsFix.SystemUsesAsync(DnsFix.Pereval, DnsFix.AiProbeHost))
-                warn = "DNS переключён, но Windows ещё отвечает по-старому. Перезапусти браузер; если не поможет — перезагрузи компьютер.";
+                warn = VpnOn || await SystemDnsFromVpnAsync(DnsFix.AiProbeHost)
+                    ? "«Перевал» включён, но сейчас адреса выдаёт VPN — он перехватывает DNS. Пока VPN включён, нейросети идут через него, " +
+                      "«Перевал» заработает, когда выключишь VPN."
+                    : "DNS переключён, но Windows ещё отвечает по-старому. Перезапусти браузер; если не поможет — перезагрузи компьютер.";
             Log("DNS: включён «Перевал» для нейросетей");
         });
         RefreshDnsUi();
@@ -1336,6 +1339,13 @@ public partial class MainWindow : Window
             throw;
         }
         _dnsServerAlive = true;
+    }
+
+    /// <summary>Системный DNS отдаёт «fake-IP» VPN-клиента (198.18.0.0/15) — значит, DNS перехватывает VPN.</summary>
+    private static async Task<bool> SystemDnsFromVpnAsync(string host)
+    {
+        try { return (await System.Net.Dns.GetHostAddressesAsync(host, System.Net.Sockets.AddressFamily.InterNetwork)).Any(DnsFix.IsFakeIp); }
+        catch { return false; }
     }
 
     /// <summary>
