@@ -18,6 +18,8 @@
 <a href="https://github.com/PiloTDredd/DreddZapret/releases/latest/download/DreddZapret.exe"><b>⬇️ Скачать DreddZapret.exe</b></a>
 </p>
 
+<p align="center">📺 Есть версия для телевизора — <a href="https://github.com/PiloTDredd/DreddZapretTV"><b>DreddZapret TV</b></a>: YouTube на Android TV и приставках в одну кнопку</p>
+
 <table>
 <tr>
 <td width="50%"><img src="docs/main.png" alt="Главное окно"><p align="center"><sub>Одна кнопка, живой статус Discord / YouTube и режим для игр</sub></p></td>

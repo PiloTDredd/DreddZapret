@@ -451,6 +451,16 @@
                 Копии с других сайтов, из чатов и «сборок» могут быть с вирусом — я их не выкладываю.
               </TextBlock>
             </Border>
+            <!-- Ссылка на версию для телевизора -->
+            <Border Margin="0,10,0,0" Padding="12,9" CornerRadius="10" Background="#2A1E12" BorderBrush="#5A3A16" BorderThickness="1">
+              <TextBlock TextWrapping="Wrap" FontSize="12.5" LineHeight="18">
+                <Run Text="📺"/>
+                Есть версия для телевизора —
+                <Hyperlink NavigateUri="https://github.com/PiloTDredd/DreddZapretTV"
+                           RequestNavigate="Link_Navigate" Foreground="#FFB547" FontWeight="SemiBold">DreddZapret TV</Hyperlink>:
+                YouTube на Android TV и приставках в одну кнопку, бесплатно.
+              </TextBlock>
+            </Border>
             <WrapPanel Margin="0,14,0,0">
               <Button x:Name="DonateBtn" Style="{StaticResource CoffeeButton}" Margin="0,0,8,0" Click="Donate_Click">
                 <StackPanel Orientation="Horizontal">
