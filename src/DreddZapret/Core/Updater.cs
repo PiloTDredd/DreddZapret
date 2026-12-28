@@ -156,10 +156,12 @@ public static class Updater
     }
 
     /// <summary>
-    /// Ставит релиз в Paths.CoreDir. winws должен быть уже остановлен.
+    /// Ставит релиз в Paths.CoreDir. Обход останавливает <paramref name="stopBypass"/> — когда новая версия уже
+    /// скачана и распакована: сбой загрузки не должен оставить человека без обхода.
     /// Пользовательские списки и флаги настроек переносятся в новую версию.
     /// </summary>
-    public static async Task InstallAsync(ReleaseInfo release, IProgress<string> log, IProgress<string>? status = null)
+    public static async Task InstallAsync(ReleaseInfo release, IProgress<string> log, IProgress<string>? status = null,
+        Func<Task>? stopBypass = null)
     {
         var tmp = Path.Combine(Path.GetTempPath(), "DreddZapret-dl-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tmp);
@@ -192,7 +194,7 @@ public static class Updater
             }
             if (last != null) throw new Exception("Не удалось скачать zapret с GitHub. " + last.Message);
 
-            await InstallFromZipAsync(zipPath, log);
+            await InstallFromZipAsync(zipPath, log, stopBypass);
         }
         finally
         {
@@ -285,7 +287,7 @@ public static class Updater
     }
 
     /// <summary>Установка из готового zip (скачанного или выбранного вручную).</summary>
-    public static async Task InstallFromZipAsync(string zipPath, IProgress<string> log)
+    public static async Task InstallFromZipAsync(string zipPath, IProgress<string> log, Func<Task>? stopBypass = null)
     {
         var tmp = Path.Combine(Path.GetTempPath(), "DreddZapret-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tmp);
@@ -294,7 +296,7 @@ public static class Updater
             log.Report("Распаковываю…");
             var extractDir = Path.Combine(tmp, "x");
             await Task.Run(() => ZipFile.ExtractToDirectory(zipPath, extractDir));
-            await InstallFromFolderAsync(extractDir, log);
+            await InstallFromFolderAsync(extractDir, log, stopBypass);
         }
         finally
         {
@@ -303,7 +305,7 @@ public static class Updater
     }
 
     /// <summary>Установка из распакованной папки zapret (её можно выбрать и вручную).</summary>
-    public static Task InstallFromFolderAsync(string folder, IProgress<string> log) => Task.Run(() =>
+    public static Task InstallFromFolderAsync(string folder, IProgress<string> log, Func<Task>? stopBypass = null) => Task.Run(async () =>
     {
         {
             // в архиве может быть папка верхнего уровня
@@ -316,6 +318,8 @@ public static class Updater
             }
             if (Path.GetFullPath(srcDir).TrimEnd('\\').Equals(Path.GetFullPath(Paths.CoreDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
                 return;
+
+            if (stopBypass != null) await stopBypass();
 
             // переносим пользовательское из старой версии
             if (Directory.Exists(Paths.CoreDir))

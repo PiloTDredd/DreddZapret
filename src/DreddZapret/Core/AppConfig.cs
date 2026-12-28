@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace DreddZapret.Core;
 
@@ -13,6 +14,12 @@ public sealed class StrategyScore
     public double AvgMs { get; set; }
     public DateTime At { get; set; }
     public bool StartFailed { get; set; }
+    /// <summary>Работали и Discord, и YouTube. null — результат сохранён версией до 1.3.</summary>
+    public bool? AllWork { get; set; }
+
+    /// <summary>Рабочая ли стратегия. У старых результатов есть только счёт: максимум один сбой.</summary>
+    [JsonIgnore]
+    public bool Works => !StartFailed && Total > 0 && (AllWork ?? Total - Ok <= 1);
 }
 
 public sealed class AppConfig
@@ -26,14 +33,21 @@ public sealed class AppConfig
     public bool WatchdogEnabled { get; set; } = true;
     public int WatchdogMinutes { get; set; } = 10;
 
+    /// <summary>Самолечение: если связь отвалилась, сторож сам переключит на рабочую стратегию.</summary>
+    public bool SelfHealEnabled { get; set; } = true;
+
     /// <summary>Telegram через TG WS Proxy — включён пользователем.</summary>
     public bool TelegramEnabled { get; set; }
 
     /// <summary>Сколько раз уже показывали «я свернулся в трей» (показываем первые разы, потом не надоедаем).</summary>
     public int TrayHintCount { get; set; }
 
-    /// <summary>Плашку «Поддержать» показываем один раз — после первого удачного автоподбора.</summary>
-    public bool DonateBannerShown { get; set; }
+    /// <summary>Когда впервые увидели, что обход работает, и когда последний раз показали плашку «Поддержать».</summary>
+    public DateTime WorkingSince { get; set; }
+    public DateTime DonateShownAt { get; set; }
+
+    /// <summary>Нажал «Уже поддержал» — больше никогда не просим.</summary>
+    public bool Donated { get; set; }
 
     /// <summary>Когда последний раз сами обновляли список IP (раз в неделю — тихо).</summary>
     public DateTime IpsetUpdatedAt { get; set; }
@@ -78,6 +92,6 @@ public sealed class AppConfig
     public void Remember(TestResult r)
     {
         Scores[r.Strategy] = new StrategyScore
-            { Ok = r.Ok, Total = r.Total, AvgMs = r.AvgMs, At = DateTime.Now, StartFailed = r.StartFailed };
+            { Ok = r.Ok, Total = r.Total, AvgMs = r.AvgMs, At = DateTime.Now, StartFailed = r.StartFailed, AllWork = r.AllWork };
     }
 }

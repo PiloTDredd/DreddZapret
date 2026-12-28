@@ -21,10 +21,17 @@ public sealed record TestResult(string Strategy, TargetResult[] Targets, bool St
     public double AvgMs => Ok > 0 ? Targets.Where(t => t.Ok).Average(t => t.Ms) : 0;
     public string Failed => string.Join(", ", Targets.Where(t => !t.Ok).Select(t => t.Name));
 
-    /// <summary>Сервис считается рабочим, если не открылось максимум 1 из его адресов.</summary>
-    public static bool Works((int Ok, int Total) g) => g.Total > 0 && g.Total - g.Ok <= 1;
+    /// <summary>
+    /// Сервис работает, если открылись все его ключевые адреса (<see cref="Tester.Critical"/>),
+    /// а из остальных не открылось максимум 1.
+    /// </summary>
+    public bool Works(string group)
+    {
+        var g = Targets.Where(t => t.Group == group).ToList();
+        return g.Count > 0 && g.Count(t => !t.Ok) <= 1 && g.All(t => t.Ok || !Tester.Critical.Contains(t.Name));
+    }
 
-    public bool AllWork => Works(Group(Tester.Discord)) && Works(Group(Tester.YouTube));
+    public bool AllWork => Works(Tester.Discord) && Works(Tester.YouTube);
 
     public (int Ok, int Total) Group(string group)
     {
@@ -53,11 +60,28 @@ public static class Tester
         ("GoogleVideo",     "https://redirector.googlevideo.com", YouTube),
     };
 
+    /// <summary>Без этих адресов сервиса нет: Discord не подключится без Gateway, видео не пойдёт без GoogleVideo.</summary>
+    public static readonly string[] Critical = { "Discord", "Discord Gateway", "YouTube", "GoogleVideo" };
+
     private static readonly TimeSpan PerTargetTimeout = TimeSpan.FromSeconds(6);
 
+    /// <summary>Чем запускать и проверять стратегии. Подменяется в тестах, чтобы не трогать сеть и winws.</summary>
+    public sealed record Runner(Func<string, CancellationToken, Task> Start, Func<Task> Stop,
+        Func<string, CancellationToken, bool, Task<TestResult>> Probe, TimeSpan Settle);
+
+    private static readonly Runner Real = new(
+        (name, ct) => Task.Run(() => ZapretRunner.StartProcess(name), ct),
+        ZapretRunner.StopAllAsync, TestOnceAsync, TimeSpan.FromMilliseconds(1500));
+
+    /// <param name="stopAtFirst">
+    /// Быстрый режим: остановиться на первой стратегии, с которой оба сервиса открылись дважды подряд.
+    /// Она будет первой в результатах. Если такой нет — обычный полный перебор.
+    /// </param>
     public static async Task<List<TestResult>> RunAllAsync(
-        IReadOnlyList<string> strategies, IProgress<string> log, IProgress<double> progress, CancellationToken ct)
+        IReadOnlyList<string> strategies, IProgress<string> log, IProgress<double> progress, CancellationToken ct,
+        bool stopAtFirst = false, Runner? runner = null)
     {
+        var run = runner ?? Real;
         var results = new List<TestResult>();
         for (int i = 0; i < strategies.Count; i++)
         {
@@ -66,10 +90,10 @@ public static class Tester
             progress.Report((double)i / strategies.Count);
             log.Report($"[{i + 1}/{strategies.Count}] {name}…");
 
-            await ZapretRunner.StopAllAsync();
+            await run.Stop();
             try
             {
-                await Task.Run(() => ZapretRunner.StartProcess(name), ct);
+                await run.Start(name, ct);
             }
             catch (Exception ex)
             {
@@ -78,14 +102,25 @@ public static class Tester
                 continue;
             }
 
-            await Task.Delay(1500, ct); // даём winws подняться
-            var r = await TestOnceAsync(name, ct, retryFailed: false); // первый круг — быстро, без повторов
+            await Task.Delay(run.Settle, ct); // даём winws подняться
+            var r = await run.Probe(name, ct, false); // первый круг — быстро, без повторов
             results.Add(r);
             log.Report($"   {r.Ok}/{r.Total} ок, {r.AvgMs:0} мс" + (r.Failed.Length > 0 ? $"  (не прошло: {r.Failed})" : ""));
+
+            if (!stopAtFirst || !r.AllWork) continue;
+            var confirm = await run.Probe(name, ct, false);
+            results[^1] = confirm;
+            log.Report($"   ещё раз: {confirm.Ok}/{confirm.Total} ок, {confirm.AvgMs:0} мс");
+            if (!confirm.AllWork) continue;
+            await run.Stop();
+            progress.Report(1);
+            results.RemoveAt(results.Count - 1);
+            results.Insert(0, confirm);
+            return results;
         }
         // Второй круг для лидеров: один прогон шумный, сеть может моргнуть.
         var leaders = results.Where(r => r.Ok > 0)
-            .OrderByDescending(r => r.Ok).ThenBy(r => r.AvgMs)
+            .OrderByDescending(r => r.AllWork).ThenByDescending(r => r.Ok).ThenBy(r => r.AvgMs)
             .Take(RecheckCount).ToList();
         var final = results.ToDictionary(r => r.Strategy, r => (First: r, Second: (TestResult?)null));
         if (leaders.Count > 1)
@@ -94,22 +129,23 @@ public static class Tester
             foreach (var lead in leaders)
             {
                 ct.ThrowIfCancellationRequested();
-                await ZapretRunner.StopAllAsync();
-                try { await Task.Run(() => ZapretRunner.StartProcess(lead.Strategy), ct); }
+                await run.Stop();
+                try { await run.Start(lead.Strategy, ct); }
                 catch { continue; }
-                await Task.Delay(1500, ct);
-                var again = await TestOnceAsync(lead.Strategy, ct);
+                await Task.Delay(run.Settle, ct);
+                var again = await run.Probe(lead.Strategy, ct, true);
                 final[lead.Strategy] = (lead, again);
                 log.Report($"   {lead.Strategy}: {lead.Ok}/{lead.Total} → {again.Ok}/{again.Total}, {again.AvgMs:0} мс");
             }
         }
-        await ZapretRunner.StopAllAsync();
+        await run.Stop();
         progress.Report(1);
 
-        // Рейтинг: сумма успехов за оба прогона, потом скорость.
+        // Рейтинг: сначала те, где работают оба сервиса, потом сумма успехов за оба прогона, потом скорость.
         // Для лидеров возвращаем более свежий (второй) результат.
         return final.Values
-            .OrderByDescending(v => v.First.Ok + (v.Second?.Ok ?? v.First.Ok))
+            .OrderByDescending(v => (v.Second ?? v.First).AllWork)
+            .ThenByDescending(v => v.First.Ok + (v.Second?.Ok ?? v.First.Ok))
             .ThenBy(v => v.Second?.AvgMs ?? v.First.AvgMs)
             .Select(v => v.Second ?? v.First)
             .ToList();
